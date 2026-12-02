@@ -2,6 +2,7 @@
 
 **Captured:** December 2, 2026
 **Source:** Voice session with Ara
+**Last updated:** December 2, 2026 (added section 6: repo searchability)
 
 ---
 
@@ -47,6 +48,7 @@
 - Works across CyberCrapp cluster exercises and straight-set accessories
 - Dual visual mode (CYBER / STEVE / PILOT) respected
 - No new wing; hosted inside existing OPS_LOG surface
+- **Data source:** ExerciseAccomplishments already stores heaviest weight, best cluster reps, estimated 1RM with dates — use that rather than re-querying raw SetLogs
 
 ---
 
@@ -59,6 +61,8 @@
 - When the next occurrence of that session type is generated/scheduled, load the user's customized version, not the library default
 - Provide a way to reset back to library defaults if desired
 - Backup + P2P coverage for the new persisted customization fields in the same workstream
+
+**Root cause (from code review):** WorkoutRotationResolver always resolves from the seeded routine library with no overlay for user modifications. The session logs what was done, but next-routine generation ignores it.
 
 **Acceptance:**
 - Swap an exercise and change set count in a push session, save, complete it
@@ -104,8 +108,29 @@
 - Dual visual mode (CYBER / STEVE / PILOT) respected
 - No new wing; hosted inside the existing strength board surface
 
+**Implementation note:** StrengthPillarRow in CodexViewModel already has progressToNextTier and nextTierName fields — verify CodexScreen renders them before building new computation.
+
 **Acceptance:**
 - Each pillar shows percent to next level and the target weight for that level
 - Toggle in settings can hide the display entirely
 - Pull pillar percent is accurate only after the body-weight fix from section 1 lands
 - Works whether the user is at beginner, intermediate, or advanced
+
+---
+
+## 6. Repo Searchability & Token Efficiency
+
+**Problem:** Recursive tree dumps of the full repo consume hundreds of thousands of tokens before locating a single file. Database schema JSONs (150KB+ each, 17 versions) and IDE files add massive noise.
+
+**Done:**
+- Added CODEMAP.md at repo root — one-page index of packages, workout rules, Codex UI, data spine, and design docs
+
+**Ongoing / to mature:**
+- Keep CODEMAP.md updated whenever a new top-level package or major feature module is added
+- Evaluate gitignoring or relocating core/data/schemas/** auto-generated Room schema dumps
+- Continue treating *.md design docs as the primary intent index; keep them current with code changes
+- Consider a scripts/ or tools/ folder for any generated artifacts that don't need to live in source
+
+**Acceptance:**
+- A new agent can locate the workout rules, Codex UI, and data layer from CODEMAP.md alone without recursive tree exploration
+- Schema noise no longer dominates search results
