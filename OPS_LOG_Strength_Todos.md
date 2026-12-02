@@ -9,6 +9,8 @@
 
 **Problem:** The pull rating in the Codex OPS_LOG / neural archive is inaccurate. It only factors in the added weight (e.g., plates on a weighted pull-up belt) and ignores body weight. For bodyweight-relative movements like weighted pull-ups and chin-ups, the true load is body weight plus added weight.
 
+**Context:** This lives on the OPS_LOG strength board's six pillars — squat, hinge, bench, press, row, pull. The pull pillar is the one affected.
+
 **Required changes:**
 - Update the pull rating calculation to use total load = body weight + added weight
 - Body weight comes from the user's profile (Self Map intake) or most recent logged body weight
@@ -80,3 +82,30 @@
 - Complete a set that exceeds the range goal → weight increments → visible indicator confirms the new weight and reason
 - The increment event is traceable in the log/archive
 - No silent changes to working weight
+
+---
+
+## 5. Strength Level Progress Percentage on the Six Pillars
+
+**Context:** The OPS_LOG strength board already has six pillars — squat, hinge, bench, press, row, pull — each with beginner / intermediate / advanced level thresholds and the user's current rating. Section 1's body-weight fix feeds directly into the pull pillar's rating here.
+
+**Goal:** Show the user what percentage of the way they are from their current level to the next one, and what weight that next level requires.
+
+**Display options (pick one or combine):**
+- A progress bar or ring under each pillar showing percent to next level
+- Tap-to-reveal tooltip on a pillar showing: current rating, next level name, the weight required to reach it, and percent complete
+- A compact secondary line of text under the pillar rating (e.g., "62% to Advanced — 315 required")
+
+**Requirements:**
+- Use the existing level thresholds already defined on the strength board; do not invent new ones
+- Percent = (current rating − current level threshold) / (next level threshold − current level threshold), clamped 0–100
+- For the pull pillar, the rating must reflect the body-weight-corrected total load (ties to section 1)
+- Include a settings toggle to show or hide the percentage display
+- Dual visual mode (CYBER / STEVE / PILOT) respected
+- No new wing; hosted inside the existing strength board surface
+
+**Acceptance:**
+- Each pillar shows percent to next level and the target weight for that level
+- Toggle in settings can hide the display entirely
+- Pull pillar percent is accurate only after the body-weight fix from section 1 lands
+- Works whether the user is at beginner, intermediate, or advanced
