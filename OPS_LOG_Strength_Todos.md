@@ -45,3 +45,38 @@
 - Works across CyberCrapp cluster exercises and straight-set accessories
 - Dual visual mode (CYBER / STEVE / PILOT) respected
 - No new wing; hosted inside existing OPS_LOG surface
+
+---
+
+## 3. Persist Custom Exercise Swaps and Set Changes Per Session Type
+
+**Problem:** When the user swaps an exercise or changes the set count during a workout (e.g., modified yesterday's push session), the changes are not saved to the session template. When that same session type comes around again next week, it reverts to the default library prescription instead of the user's custom version.
+
+**Required changes:**
+- Persist per-session-type customizations: swapped exercises and modified set counts must be stored against the A/B/C day type (or the specific scheduled session instance)
+- When the next occurrence of that session type is generated/scheduled, load the user's customized version, not the library default
+- Provide a way to reset back to library defaults if desired
+- Backup + P2P coverage for the new persisted customization fields in the same workstream
+
+**Acceptance:**
+- Swap an exercise and change set count in a push session, save, complete it
+- Next week's push session loads with the swapped exercise and custom set count
+- Library default remains available as a reset option
+- Works for all three day types (A/B/C) and any custom protocols
+
+---
+
+## 4. Indicator When Auto Weight Increment Fires
+
+**Problem:** The app automatically increments weight when the user has exceeded the rep range goal for an exercise, but gives no visual or textual indicator that the weight was increased. The user only discovers it by noticing the number changed.
+
+**Required changes:**
+- When an auto weight increment triggers, show a clear indicator: a toast/banner, accent highlight, or terminal log line stating the new weight and that it was auto-incremented due to hitting the range goal
+- Indicator should appear at the moment the increment happens (during or right after the session)
+- Optionally log it in the OPS_LOG / neural archive as an event tied to that exercise
+- Respect dual visual mode (CYBER / STEVE / PILOT)
+
+**Acceptance:**
+- Complete a set that exceeds the range goal → weight increments → visible indicator confirms the new weight and reason
+- The increment event is traceable in the log/archive
+- No silent changes to working weight
