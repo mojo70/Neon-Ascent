@@ -187,8 +187,40 @@ class WorkoutRepositoryImpl @Inject constructor(
     }
 
     override fun getAllRoutines(): Flow<List<WorkoutRoutine>> =
-        workoutDao.getAllRoutines().map { list ->
-            list.map { it.routine.toDomain(it.exercisesWithOrder, it.routineSets, it.augmentsWithOrder) }
+        combine(
+            workoutDao.getAllRoutines(),
+            workoutDao.getAllRoutineCustomizations()
+        ) { list, customizations ->
+            val custMap = customizations.associateBy { it.routineId }
+            list.map { r ->
+                val base = r.routine.toDomain(r.exercisesWithOrder, r.routineSets, r.augmentsWithOrder)
+                val cust = custMap[base.id]
+                if (cust != null) {
+                    val dtos = runCatching {
+                        com.google.gson.Gson().fromJson(
+                            cust.customExercisesJson,
+                            Array<com.neon.ascent.core.data.local.entity.RoutineExerciseCustomizationDto>::class.java
+                        ).toList()
+                    }.getOrNull()
+                    if (!dtos.isNullOrEmpty()) {
+                        val exMap = base.exercises.associateBy { it.exercise.id }
+                        val customizedExercises = dtos.mapNotNull { dto ->
+                            val existing = exMap[dto.exerciseId]
+                            if (existing != null) {
+                                if (dto.customSetCount != null && dto.customSetCount > 0) {
+                                    val newSets = List(dto.customSetCount) { idx ->
+                                        existing.sets.getOrNull(idx) ?: RoutineSet(type = SetType.NORMAL)
+                                    }
+                                    existing.copy(sets = newSets)
+                                } else existing
+                            } else null
+                        }
+                        if (customizedExercises.isNotEmpty()) {
+                            base.copy(exercises = customizedExercises)
+                        } else base
+                    } else base
+                } else base
+            }
         }
 
     private suspend fun getSystemRoutineDefinition(id: String, exercisesList: List<Exercise> = emptyList()): WorkoutRoutine? {
@@ -3107,5 +3139,23 @@ class WorkoutRepositoryImpl @Inject constructor(
 
     override suspend fun endDeloadWindow(userId: String) {
         workoutDao.endActiveDeloadWindow(userId, java.time.Instant.now())
+    }
+
+    override suspend fun saveRoutineCustomization(routineId: String, customExercisesJson: String) {
+        workoutDao.upsertRoutineCustomization(
+            com.neon.ascent.core.data.local.entity.UserRoutineCustomizationEntity(
+                routineId = routineId,
+                customExercisesJson = customExercisesJson,
+                updatedAt = java.time.Instant.now()
+            )
+        )
+    }
+
+    override fun getRoutineCustomization(routineId: String): Flow<String?> {
+        return workoutDao.getRoutineCustomization(routineId).map { it?.customExercisesJson }
+    }
+
+    override suspend fun deleteRoutineCustomization(routineId: String) {
+        workoutDao.deleteRoutineCustomization(routineId)
     }
 }

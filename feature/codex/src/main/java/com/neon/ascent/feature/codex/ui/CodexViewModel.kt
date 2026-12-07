@@ -252,7 +252,7 @@ enum class StrengthTier(val displayName: String) {
     NOVICE("NOVICE"),
     INTERMEDIATE("INTERMEDIATE"),
     ADVANCED("ADVANCED"),
-    WORLD_CLASS("WORLD_CLASS"),
+    WORLD_CLASS("WORLD CLASS"),
     LEGENDARY("LEGENDARY")
 }
 
@@ -265,6 +265,9 @@ data class StrengthPillarRow(
     val tier: StrengthTier,
     val nextTierName: String?,
     val progressToNextTier: Float,
+    val nextTierWeightLbs: Float = 0f,
+    val nextTierAddedWeightLbs: Float? = null,
+    val currentTierWeightLbs: Float = 0f,
     val bestSetSummary: String?,
     val isUnrated: Boolean
 )
@@ -272,7 +275,8 @@ data class StrengthPillarRow(
 data class StrengthBoardState(
     val rows: List<StrengthPillarRow> = emptyList(),
     val bodyWeightKg: Double = 75.0,
-    val userSex: String = "MALE"
+    val userSex: String = "MALE",
+    val showProgressPercentage: Boolean = true
 )
 
 data class StallItem(
@@ -309,7 +313,11 @@ data class ExerciseDossier(
     val widowmakerSeries: List<StepPoint> = emptyList(),
     val repRange: com.neon.ascent.core.domain.workout.rules.RepRange,
     val nextIncrementCopy: String? = null,
-    val isStalled: Boolean = false
+    val isStalled: Boolean = false,
+    val weeklyVelocityLbs: Float = 0f,
+    val targetWeightLbs: Float = 0f,
+    val predictedTargetDate: LocalDate? = null,
+    val predictionConfidenceText: String? = null
 )
 
 data class DossierSession(
@@ -1703,6 +1711,11 @@ class CodexViewModel @Inject constructor(
                     }
 
                     if (bestAcc == null || bestEx == null || bestE1rm <= 0f) {
+                        val familyObj = familiesObj?.optJSONObject(pillarKey)
+                        val sexObj = familyObj?.optJSONObject(sexKey)
+                        val novTh = sexObj?.optDouble("NOVICE", 1.0)?.toFloat() ?: 1.0f
+                        val nextWeight = novTh * bwLbs
+
                         StrengthPillarRow(
                             pillarKey = pillarKey,
                             pillarName = pillarName,
@@ -1712,6 +1725,9 @@ class CodexViewModel @Inject constructor(
                             tier = StrengthTier.UNRATED,
                             nextTierName = "NOVICE",
                             progressToNextTier = 0f,
+                            nextTierWeightLbs = nextWeight,
+                            nextTierAddedWeightLbs = null,
+                            currentTierWeightLbs = 0f,
                             bestSetSummary = "No tested max in last 180 days",
                             isUnrated = true
                         )
@@ -1726,19 +1742,45 @@ class CodexViewModel @Inject constructor(
                         val worldTh = sexObj?.optDouble("WORLD_CLASS", 2.5)?.toFloat() ?: 2.5f
                         val legTh = sexObj?.optDouble("LEGENDARY", 3.0)?.toFloat() ?: 3.0f
 
-                        val (tier, nextTier, progress) = when {
-                            ratio < novTh -> Triple(StrengthTier.UNRATED, "NOVICE", (ratio / novTh).coerceIn(0f, 1f))
-                            ratio < intTh -> Triple(StrengthTier.NOVICE, "INTERMEDIATE", ((ratio - novTh) / (intTh - novTh)).coerceIn(0f, 1f))
-                            ratio < advTh -> Triple(StrengthTier.INTERMEDIATE, "ADVANCED", ((ratio - intTh) / (advTh - intTh)).coerceIn(0f, 1f))
-                            ratio < worldTh -> Triple(StrengthTier.ADVANCED, "WORLD_CLASS", ((ratio - advTh) / (worldTh - advTh)).coerceIn(0f, 1f))
-                            ratio < legTh -> Triple(StrengthTier.WORLD_CLASS, "LEGENDARY", ((ratio - worldTh) / (legTh - worldTh)).coerceIn(0f, 1f))
-                            else -> Triple(StrengthTier.LEGENDARY, null, 1.0f)
+                        data class PillarTierCalc(
+                            val tier: StrengthTier,
+                            val nextTierName: String?,
+                            val progress: Float,
+                            val currentTh: Float,
+                            val nextTh: Float?
+                        )
+
+                        val calc = when {
+                            ratio < novTh -> PillarTierCalc(StrengthTier.UNRATED, "NOVICE", (ratio / novTh).coerceIn(0f, 1f), 0f, novTh)
+                            ratio < intTh -> PillarTierCalc(StrengthTier.NOVICE, "INTERMEDIATE", ((ratio - novTh) / (intTh - novTh)).coerceIn(0f, 1f), novTh, intTh)
+                            ratio < advTh -> PillarTierCalc(StrengthTier.INTERMEDIATE, "ADVANCED", ((ratio - intTh) / (advTh - intTh)).coerceIn(0f, 1f), intTh, advTh)
+                            ratio < worldTh -> PillarTierCalc(StrengthTier.ADVANCED, "WORLD CLASS", ((ratio - advTh) / (worldTh - advTh)).coerceIn(0f, 1f), advTh, worldTh)
+                            ratio < legTh -> PillarTierCalc(StrengthTier.WORLD_CLASS, "LEGENDARY", ((ratio - worldTh) / (legTh - worldTh)).coerceIn(0f, 1f), worldTh, legTh)
+                            else -> PillarTierCalc(StrengthTier.LEGENDARY, null, 1.0f, legTh, null)
                         }
+
+                        val tier = calc.tier
+                        val nextTier = calc.nextTierName
+                        val progress = calc.progress
+                        val currentTh = calc.currentTh
+                        val nextTh = calc.nextTh
+
+                        val nextTierWeightLbs = if (nextTh != null) nextTh * bwLbs else currentTh * bwLbs
+                        val currentTierWeightLbs = currentTh * bwLbs
+
+                        val isBwEx = isBodyweightExercise(bestEx)
+                        val nextTierAddedWeightLbs = if (isBwEx && nextTh != null) {
+                            (nextTierWeightLbs - bwLbs).coerceAtLeast(0f)
+                        } else null
 
                         val dateStr = bestAcc.maxOneRepMaxDate?.atZone(ZoneId.systemDefault())?.toLocalDate()?.toString()
                             ?: bestAcc.heaviestWeightDate?.atZone(ZoneId.systemDefault())?.toLocalDate()?.toString()
                             ?: ""
-                        val weightLabel = if (bestAcc.heaviestWeight <= 0f) "BW" else "${bestAcc.heaviestWeight.toInt()} lbs"
+                        val weightLabel = if (isBwEx) {
+                            if (bestAcc.heaviestWeight <= 0f) "BW (+${bwLbs.toInt()} lbs BW)" else "+${bestAcc.heaviestWeight.toInt()} lbs (+${bwLbs.toInt()} lbs BW)"
+                        } else {
+                            if (bestAcc.heaviestWeight <= 0f) "BW" else "${bestAcc.heaviestWeight.toInt()} lbs"
+                        }
                         val repsCount = if (bestAcc.heaviestWeightReps > 0) bestAcc.heaviestWeightReps else bestAcc.maxOneRepMaxReps
                         val summary = "Estimated from $repsCount @ $weightLabel on $dateStr"
 
@@ -1751,6 +1793,9 @@ class CodexViewModel @Inject constructor(
                             tier = tier,
                             nextTierName = nextTier,
                             progressToNextTier = progress,
+                            nextTierWeightLbs = nextTierWeightLbs,
+                            nextTierAddedWeightLbs = nextTierAddedWeightLbs,
+                            currentTierWeightLbs = currentTierWeightLbs,
                             bestSetSummary = summary,
                             isUnrated = false
                         )
@@ -1760,11 +1805,23 @@ class CodexViewModel @Inject constructor(
                 StrengthBoardState(
                     rows = rows,
                     bodyWeightKg = bwKg,
-                    userSex = sexKey
+                    userSex = sexKey,
+                    showProgressPercentage = _uiState.value.strengthBoard.showProgressPercentage
                 )
             }.collect { boardState ->
                 _uiState.update { it.copy(strengthBoard = boardState) }
             }
+        }
+    }
+
+    fun toggleStrengthProgressPercentage() {
+        _uiState.update { currentState ->
+            val currentBoard = currentState.strengthBoard
+            currentState.copy(
+                strengthBoard = currentBoard.copy(
+                    showProgressPercentage = !currentBoard.showProgressPercentage
+                )
+            )
         }
     }
 
@@ -1975,6 +2032,38 @@ class CodexViewModel @Inject constructor(
             }
         }
 
+        // Progression Velocity & Target Weight Date Prediction
+        val validPoints = mainWeightSeries.filter { !it.isDeload && it.value > 0f }
+        val currentWeight = mainWeightSeries.lastOrNull()?.value ?: 0f
+        val defaultTargetWeight = if (currentWeight > 0f) {
+            (Math.ceil((currentWeight * 1.10f) / 5.0) * 5.0).toFloat()
+        } else 0f
+
+        var weeklyVelocity = 0f
+        var predictedDate: LocalDate? = null
+        var confidenceText: String? = null
+
+        if (validPoints.size >= 2) {
+            val firstP = validPoints.first()
+            val lastP = validPoints.last()
+            val daysDiff = ChronoUnit.DAYS.between(firstP.date, lastP.date).coerceAtLeast(1)
+            val weeksDiff = daysDiff / 7.0f
+            val weightDiff = lastP.value - firstP.value
+
+            weeklyVelocity = if (weeksDiff >= 0.5f) (weightDiff / weeksDiff).coerceAtLeast(0f) else 0f
+
+            if (weeklyVelocity > 0f && defaultTargetWeight > currentWeight) {
+                val weeksNeeded = (defaultTargetWeight - currentWeight) / weeklyVelocity
+                val daysNeeded = (weeksNeeded * 7).toLong().coerceAtLeast(1)
+                predictedDate = lastP.date.plusDays(daysNeeded)
+                confidenceText = "Based on $daysDiff-day trend (+${String.format(Locale.US, "%.1f", weeklyVelocity)} lbs/wk)"
+            } else if (weightDiff <= 0f) {
+                confidenceText = "Stalled or plateaud trend across $daysDiff days"
+            }
+        } else {
+            confidenceText = "Insufficient session history for trend prediction"
+        }
+
         return ExerciseDossier(
             exercise = exercise,
             accomplishments = accomplishments,
@@ -1983,8 +2072,37 @@ class CodexViewModel @Inject constructor(
             widowmakerSeries = widowmakerSeries,
             repRange = repRange,
             nextIncrementCopy = incrementCopy,
-            isStalled = (progression?.consecutiveMisses ?: 0) >= 2
+            isStalled = (progression?.consecutiveMisses ?: 0) >= 2,
+            weeklyVelocityLbs = weeklyVelocity,
+            targetWeightLbs = defaultTargetWeight,
+            predictedTargetDate = predictedDate,
+            predictionConfidenceText = confidenceText
         )
+    }
+
+    fun setDossierTargetWeight(targetLbs: Float) {
+        val currentDossier = _uiState.value.dossier ?: return
+        val currentWeight = currentDossier.weightSeries.lastOrNull()?.value ?: 0f
+        val velocity = currentDossier.weeklyVelocityLbs
+        val lastDate = currentDossier.weightSeries.lastOrNull()?.date ?: LocalDate.now()
+
+        val (predDate, conf) = if (velocity > 0f && targetLbs > currentWeight) {
+            val weeks = (targetLbs - currentWeight) / velocity
+            val days = (weeks * 7).toLong().coerceAtLeast(1)
+            val date = lastDate.plusDays(days)
+            date to "Based on trend (+${String.format(Locale.US, "%.1f", velocity)} lbs/wk)"
+        } else {
+            null to "Insufficient progression velocity for target estimation"
+        }
+
+        _uiState.update { state ->
+            val updatedDossier = currentDossier.copy(
+                targetWeightLbs = targetLbs,
+                predictedTargetDate = predDate,
+                predictionConfidenceText = conf
+            )
+            state.copy(dossier = updatedDossier)
+        }
     }
 
     private fun getRangeForPeriod(period: CodexPeriod): Pair<Instant, Instant> {

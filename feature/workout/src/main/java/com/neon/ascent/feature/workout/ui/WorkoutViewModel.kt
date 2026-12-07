@@ -8,6 +8,7 @@ import android.os.Build
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.google.gson.Gson
 import com.neon.ascent.core.common.HapticService
 import com.neon.ascent.core.domain.repository.WorkoutRepository
 import com.neon.ascent.core.domain.workout.models.*
@@ -18,6 +19,7 @@ import com.neon.ascent.core.domain.goals.models.AscensionTaskType
 import com.neon.ascent.core.domain.workout.rules.CyberCrappRules
 import com.neon.ascent.core.domain.workout.rules.ExerciseRanking
 import com.neon.ascent.core.domain.workout.rules.ProgressionCalculator
+import com.neon.ascent.core.domain.workout.rules.WarmupCalculator
 import com.neon.ascent.feature.workout.services.WorkoutTimerService
 import com.neon.ascent.core.data.datastore.BriefPreferencesDataStore
 import com.neon.ascent.core.data.datastore.WorkoutPreferencesDataStore
@@ -2821,23 +2823,29 @@ class WorkoutViewModel @Inject constructor(
                             ).label
                         }
 
+                        val progWeight = progressionState?.currentWeight ?: 0f
+                        val prevWorkingWeight = previousSets.firstOrNull { it.type == SetType.REST_PAUSE || (it.type == SetType.NORMAL && it.clusterMiniSetIndex == null) }?.weight?.takeIf { it > 0f }
+                            ?: progressionState?.weightAtBest?.takeIf { it > 0f }
+                            ?: 0f
+                        val targetWorkingWeight = if (progWeight > 0f) progWeight else if (prevWorkingWeight > 0f) prevWorkingWeight else routineSet.weight
+
+                        val unitSys = userProfile?.unitSystem ?: UnitSystem.IMPERIAL
+                        val warmupWeights = if (targetWorkingWeight > 0f) WarmupCalculator.calculateWarmupWeights(targetWorkingWeight, unitSys) else emptyList()
+
                         var setWeight = routineSet.weight
-                        if (setWeight <= 0f) {
-                            if (routineSet.type == SetType.REST_PAUSE) {
-                                setWeight = progressionState?.currentWeight
-                                    ?: previousSets.firstOrNull { it.type == SetType.REST_PAUSE }?.weight
-                                    ?: 0f
-                            } else if (routineSet.type == SetType.WARMUP) {
-                                val prevWarmup = previousSets.filter { it.type == SetType.WARMUP }.getOrNull(warmupCount)
-                                setWeight = prevWarmup?.weight ?: 0f
-                                warmupCount++
-                            } else {
-                                val prevNormal = previousSets.filter { it.type == routineSet.type && it.clusterMiniSetIndex == null }.getOrNull(normalCount)
-                                setWeight = prevNormal?.weight
-                                    ?: progressionState?.currentWeight
-                                    ?: 0f
-                                normalCount++
+                        var isAutoInc = false
+                        var autoIncReason: String? = null
+
+                        if (routineSet.type == SetType.REST_PAUSE || routineSet.type == SetType.NORMAL || routineSet.type == SetType.FAILURE) {
+                            setWeight = if (targetWorkingWeight > 0f) targetWorkingWeight else setWeight
+                            if (prevWorkingWeight > 0f && setWeight > prevWorkingWeight) {
+                                isAutoInc = true
+                                autoIncReason = "Auto-incremented from ${prevWorkingWeight.toInt()} lbs to ${setWeight.toInt()} lbs due to hitting max rep goal"
                             }
+                        } else if (routineSet.type == SetType.WARMUP) {
+                            val calcW = warmupWeights.getOrNull(warmupCount) ?: if (warmupCount == 0) targetWorkingWeight * 0.5f else targetWorkingWeight * 0.75f
+                            setWeight = if (calcW > 0f) calcW else setWeight
+                            warmupCount++
                         }
 
                         if (isCyberCrapp && routineSet.type == SetType.REST_PAUSE) {
@@ -2858,7 +2866,9 @@ class WorkoutViewModel @Inject constructor(
                                         goalReps = goalRepsToSave,
                                         clusterMiniSetIndex = if (effectiveIsDeload) null else i,
                                         timestamp = globalSetTimestamp,
-                                        rir = if (effectiveIsDeload) 4 else null
+                                        rir = if (effectiveIsDeload) 4 else null,
+                                        isAutoIncremented = isAutoInc,
+                                        autoIncrementReason = autoIncReason
                                     )
                                 )
                             }
@@ -2872,7 +2882,9 @@ class WorkoutViewModel @Inject constructor(
                                     reps = routineSet.reps,
                                     type = routineSet.type,
                                     goalReps = goalReps,
-                                    timestamp = globalSetTimestamp
+                                    timestamp = globalSetTimestamp,
+                                    isAutoIncremented = isAutoInc,
+                                    autoIncrementReason = autoIncReason
                                 )
                             )
                         }
@@ -3367,10 +3379,25 @@ class WorkoutViewModel @Inject constructor(
         val prevSets = state.previousLogs[log.exerciseId] ?: emptyList()
         val progressionState = state.progressionStates[log.exerciseId]
 
+        if (setLog.type == SetType.WARMUP) {
+            val currentSets = state.logs.find { it.first.id == setLog.workoutLogId }?.second ?: emptyList()
+            val warmupSets = currentSets.filter { it.type == SetType.WARMUP }
+            val index = warmupSets.indexOfFirst { it.id == setLog.id }
+            val targetW = progressionState?.currentWeight ?: prevSets.firstOrNull { it.type == SetType.REST_PAUSE || it.type == SetType.NORMAL }?.weight ?: 0f
+            if (targetW > 0f) {
+                val unitSys = state.userProfile?.unitSystem ?: UnitSystem.IMPERIAL
+                val calc = WarmupCalculator.calculateWarmupWeights(targetW, unitSys)
+                val calcW = calc.getOrNull(index) ?: (if (index == 0) targetW * 0.5f else targetW * 0.75f)
+                if (calcW > 0f) return calcW
+            }
+            val prevWarmups = prevSets.filter { it.type == SetType.WARMUP }
+            return prevWarmups.getOrNull(index)?.weight ?: 0f
+        }
+
         return if (setLog.clusterMiniSetIndex != null) {
             val prevClusterSets = prevSets.filter { it.clusterMiniSetIndex != null }
-            prevClusterSets.firstOrNull()?.weight 
-                ?: progressionState?.currentWeight 
+            progressionState?.currentWeight 
+                ?: prevClusterSets.firstOrNull()?.weight 
                 ?: 0f
         } else {
             val currentSets = state.logs.find { it.first.id == setLog.workoutLogId }?.second ?: emptyList()
@@ -3380,12 +3407,7 @@ class WorkoutViewModel @Inject constructor(
             val prevTypeSets = prevSets.filter { it.type == setLog.type && it.clusterMiniSetIndex == null }
             val prevSet = prevTypeSets.getOrNull(index)
             
-            val prevWFallback = if (setLog.type != SetType.WARMUP) {
-                progressionState?.currentWeight ?: 0f
-            } else {
-                0f
-            }
-            
+            val prevWFallback = progressionState?.currentWeight ?: 0f
             if (prevSet != null && prevSet.weight > 0) prevSet.weight else prevWFallback
         }
     }
@@ -4467,6 +4489,21 @@ class WorkoutViewModel @Inject constructor(
             }
 
             repository.saveWorkoutLog(updatedLog)
+
+            // Persist user routine customization for future sessions
+            val activeRoutine = _uiState.value.activeRoutine
+            if (activeRoutine != null) {
+                val customizationDtos = activeRoutine.exercises.mapIndexed { idx, re ->
+                    val exId = if (re.exercise.id == oldExerciseId) newExercise.id else re.exercise.id
+                    com.neon.ascent.core.data.local.entity.RoutineExerciseCustomizationDto(
+                        exerciseId = exId,
+                        customSetCount = re.sets.size,
+                        sortOrder = idx
+                    )
+                }
+                val json = Gson().toJson(customizationDtos)
+                repository.saveRoutineCustomization(activeRoutine.id, json)
+            }
             
             // Delete existing sets for this log as it's a new exercise
             oldSets.forEach { set ->
@@ -4585,6 +4622,17 @@ class WorkoutViewModel @Inject constructor(
             exerciseToSubstitute = null,
             recommendedSubstitutes = emptyList()
         ) }
+    }
+
+    fun resetRoutineToDefaults(routineId: String) {
+        viewModelScope.launch {
+            repository.deleteRoutineCustomization(routineId)
+            val allRoutines = repository.getAllRoutines().firstOrNull() ?: emptyList()
+            val defaultRoutine = allRoutines.find { it.id == routineId }
+            if (defaultRoutine != null) {
+                _uiState.update { it.copy(activeRoutine = defaultRoutine) }
+            }
+        }
     }
 
     fun getHintForExercise(exerciseId: String): String? {

@@ -117,6 +117,12 @@ class FullDataBackupRepositoryImplTest {
         override fun getUserProfile(userId: String): Flow<UserWorkoutProfileEntity?> = flowOf(profiles[userId])
         override suspend fun deleteUserProfile(userId: String) { profiles.remove(userId) }
 
+        val routineCustomizations = mutableMapOf<String, UserRoutineCustomizationEntity>()
+        override suspend fun upsertRoutineCustomization(customization: UserRoutineCustomizationEntity) { routineCustomizations[customization.routineId] = customization }
+        override fun getRoutineCustomization(routineId: String): Flow<UserRoutineCustomizationEntity?> = flowOf(routineCustomizations[routineId])
+        override fun getAllRoutineCustomizations(): Flow<List<UserRoutineCustomizationEntity>> = flowOf(routineCustomizations.values.toList())
+        override suspend fun deleteRoutineCustomization(routineId: String) { routineCustomizations.remove(routineId) }
+
         val deloadWindows = mutableMapOf<String, DeloadWindowEntity>()
 
         override suspend fun insertDeloadWindow(window: DeloadWindowEntity) {

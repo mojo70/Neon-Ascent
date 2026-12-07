@@ -34,6 +34,7 @@ fun WorkoutSettingsScreen(
     onUpdateCustomNumpad: ((Boolean) -> Unit)? = null,
     onUpdateCyberCrappRotationMode: ((CyberCrappRotationMode) -> Unit)? = null,
     onUpdateRoutineSchedule: ((String, List<ScheduledDay>) -> Unit)? = null,
+    onResetRoutineCustomizations: (() -> Unit)? = null,
     onStartDeload: () -> Unit = {},
     onEndDeloadEarly: () -> Unit = {}
 ) {
@@ -487,6 +488,57 @@ fun WorkoutSettingsScreen(
             item {
                 SettingsCategoryHeader("DANGER ZONE", Color.Red)
                 
+                if (onResetRoutineCustomizations != null) {
+                    var showResetRoutinesConfirmation by remember { mutableStateOf(false) }
+                    
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showResetRoutinesConfirmation = true },
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.1f),
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f))
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.Refresh, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                Spacer(Modifier.width(16.dp))
+                                Text("RESET ROUTINE CUSTOMIZATIONS", color = Color.White, fontWeight = FontWeight.Bold)
+                            }
+                            Text(
+                                "Reverts all swapped exercises and modified set counts back to official library prescription defaults.",
+                                color = Color.Gray,
+                                fontSize = 11.sp,
+                                modifier = Modifier.padding(top = 4.dp)
+                            )
+                        }
+                    }
+
+                    if (showResetRoutinesConfirmation) {
+                        AlertDialog(
+                            onDismissRequest = { showResetRoutinesConfirmation = false },
+                            title = { Text("RESET ROUTINE CUSTOMIZATIONS?", color = Color.White, fontWeight = FontWeight.Black) },
+                            text = { Text("All custom exercise swaps and modified set counts across your routines will be cleared and reset to library defaults.", color = Color.Gray) },
+                            confirmButton = {
+                                TextButton(onClick = { 
+                                    showResetRoutinesConfirmation = false
+                                    onResetRoutineCustomizations() 
+                                }) {
+                                    Text("RESET TO DEFAULTS", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { showResetRoutinesConfirmation = false }) {
+                                    Text("CANCEL", color = Color.White)
+                                }
+                            },
+                            containerColor = Color(0xFF1C1C1E)
+                        )
+                    }
+                    
+                    Spacer(Modifier.height(12.dp))
+                }
+
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()

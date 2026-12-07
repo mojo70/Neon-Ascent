@@ -110,9 +110,10 @@ import com.neon.ascent.core.data.local.migration.MIGRATION_72_73
         SanctuaryPassageEntity::class,
         NeonChargeLabelEntity::class,
         NeonChargeCalibrationEntity::class,
-        NeonChargeMlSnapshotEntity::class
+        NeonChargeMlSnapshotEntity::class,
+        com.neon.ascent.core.data.local.entity.UserRoutineCustomizationEntity::class
     ],
-    version = 75,
+    version = 76,
     exportSchema = true
 )
 @TypeConverters(

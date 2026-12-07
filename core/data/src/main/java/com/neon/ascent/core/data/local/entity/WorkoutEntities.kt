@@ -283,7 +283,9 @@ data class SetLogEntity(
     val prescribedReps: Int? = null,
     val percentOfMax: Float? = null,
     val isAmrap: Boolean = false,
-    val accommodatingLoad: Float? = null
+    val accommodatingLoad: Float? = null,
+    val isAutoIncremented: Boolean = false,
+    val autoIncrementReason: String? = null
 )
 
 @Entity(tableName = "user_workout_profiles")

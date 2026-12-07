@@ -544,7 +544,11 @@ data class SetLog(
     val prescribedReps: Int? = null,
     val percentOfMax: Float? = null,
     val isAmrap: Boolean = false,
-    val accommodatingLoad: Float? = null
+    val accommodatingLoad: Float? = null,
+
+    // Auto-increment metadata
+    val isAutoIncremented: Boolean = false,
+    val autoIncrementReason: String? = null
 )
 
 enum class Gender {

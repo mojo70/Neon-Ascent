@@ -92,4 +92,8 @@ interface WorkoutRepository {
     suspend fun saveDeloadWindow(window: DeloadWindow)
     suspend fun startDeloadWindow(userId: String, source: DeloadSource = DeloadSource.MANUAL, durationDays: Long = 9): DeloadWindow
     suspend fun endDeloadWindow(userId: String)
+
+    suspend fun saveRoutineCustomization(routineId: String, customExercisesJson: String)
+    fun getRoutineCustomization(routineId: String): Flow<String?>
+    suspend fun deleteRoutineCustomization(routineId: String)
 }

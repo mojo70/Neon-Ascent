@@ -11,6 +11,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -43,6 +44,7 @@ fun FocusClusterSetRow(
     sets: List<SetLog>,
     previousSets: List<SetLog>,
     previousWeight: Float? = null,
+    previousReps: Int? = null,
     useCustomNumpad: Boolean = false,
     onUpdateWeight: (Float) -> Unit,
     onClick: () -> Unit,
@@ -55,7 +57,7 @@ fun FocusClusterSetRow(
     val isCompleted = sets.filter { it.type == SetType.REST_PAUSE }.all { it.isCompleted } && sets.isNotEmpty()
     val weight = sets.firstOrNull()?.weight ?: 0f
     val goalReps = sets.firstOrNull()?.goalReps ?: ""
-    val prevTotalReps = previousSets.sumOf { it.reps }
+    val prevTotalReps = if (previousSets.isNotEmpty()) previousSets.sumOf { it.reps } else (previousReps ?: 0)
     val weightPlaceholder = previousWeight?.let { if (it % 1 == 0f) it.toInt().toString() else it.toString() } ?: "0"
 
     val weightValueStr = if (weight % 1 == 0f) weight.toInt().toString() else weight.toString()
@@ -119,8 +121,18 @@ fun FocusClusterSetRow(
                             fontFamily = FontFamily.Monospace
                         )
                     }
+                    val prevW = previousWeight ?: previousSets.firstOrNull()?.weight
+                    val prevWeightStr = if (prevW != null && prevW > 0f) {
+                        if (prevW % 1f == 0f) "${prevW.toInt()} lbs" else "$prevW lbs"
+                    } else null
+                    val prevSummary = when {
+                        prevWeightStr != null && prevTotalReps > 0 -> "$prevWeightStr · $prevTotalReps total"
+                        prevWeightStr != null -> prevWeightStr
+                        prevTotalReps > 0 -> "$prevTotalReps total"
+                        else -> "-"
+                    }
                     Text(
-                        text = "PREV: ${if (prevTotalReps > 0) "$prevTotalReps total" else "-"}",
+                        text = "PREV: $prevSummary",
                         color = theme.inkMuted,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
@@ -137,12 +149,17 @@ fun FocusClusterSetRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                val isAutoInc = sets.any { it.isAutoIncremented }
+                val autoIncReason = sets.firstOrNull { it.isAutoIncremented }?.autoIncrementReason
+
                 // Weight Large Input Box
                 ClusterWeightValueBox(
                     value = weightValueStr,
                     label = "LBS",
                     placeholder = weightPlaceholder,
                     readOnly = useCustomNumpad,
+                    isAutoIncremented = isAutoInc,
+                    autoIncrementReason = autoIncReason,
                     onValueChange = { str ->
                         if (str.isEmpty()) onUpdateWeight(0f)
                         else str.toFloatOrNull()?.let { w -> onUpdateWeight(w) }
@@ -217,6 +234,8 @@ private fun ClusterWeightValueBox(
     label: String,
     placeholder: String,
     readOnly: Boolean = false,
+    isAutoIncremented: Boolean = false,
+    autoIncrementReason: String? = null,
     onValueChange: (String) -> Unit,
     onImeAction: () -> Unit,
     onRegisterEditor: ((FieldEditor) -> Unit)? = null,
@@ -226,6 +245,7 @@ private fun ClusterWeightValueBox(
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
     var isFocused by remember { mutableStateOf(false) }
+    var showInfoDialog by remember { mutableStateOf(false) }
 
     val rawText = if (value == "0" || value == "0.0") "" else value
     var textFieldValue by remember { mutableStateOf(TextFieldValue(rawText)) }
@@ -238,6 +258,37 @@ private fun ClusterWeightValueBox(
     }
 
     val primaryColor = MaterialTheme.colorScheme.primary
+    val autoIncrementColor = Color(0xFF00FF9C)
+
+    if (showInfoDialog) {
+        AlertDialog(
+            onDismissRequest = { showInfoDialog = false },
+            confirmButton = {
+                TextButton(onClick = { showInfoDialog = false }) {
+                    Text("DISMISS", color = autoIncrementColor, fontFamily = FontFamily.Monospace)
+                }
+            },
+            title = {
+                Text(
+                    text = "AUTO WEIGHT INCREMENT",
+                    color = autoIncrementColor,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 14.sp
+                )
+            },
+            text = {
+                Text(
+                    text = autoIncrementReason ?: "Working weight was automatically incremented because you reached your max rep goal.",
+                    color = Color.White,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp
+                )
+            },
+            containerColor = Color(0xFF101418),
+            shape = RoundedCornerShape(8.dp)
+        )
+    }
 
     Box(
         modifier = modifier
@@ -248,7 +299,7 @@ private fun ClusterWeightValueBox(
             )
             .border(
                 width = if (isFocused) 2.dp else 1.dp,
-                color = if (isFocused) primaryColor else theme.hairline,
+                color = if (isAutoIncremented) autoIncrementColor else if (isFocused) primaryColor else theme.hairline,
                 shape = RoundedCornerShape(8.dp)
             )
             .clickable { focusRequester.requestFocus() }
@@ -257,12 +308,24 @@ private fun ClusterWeightValueBox(
     ) {
         Text(
             text = label,
-            color = if (isFocused) primaryColor else theme.inkMuted,
+            color = if (isAutoIncremented) autoIncrementColor else if (isFocused) primaryColor else theme.inkMuted,
             fontSize = 9.sp,
             fontWeight = FontWeight.Black,
             fontFamily = FontFamily.Monospace,
             modifier = Modifier.align(Alignment.TopStart)
         )
+
+        if (isAutoIncremented) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.TrendingUp,
+                contentDescription = "Auto Incremented",
+                tint = autoIncrementColor,
+                modifier = Modifier
+                    .size(16.dp)
+                    .align(Alignment.TopEnd)
+                    .clickable { showInfoDialog = true }
+            )
+        }
 
         if (textFieldValue.text.isEmpty()) {
             Text(
@@ -287,7 +350,7 @@ private fun ClusterWeightValueBox(
                 }
             },
             textStyle = TextStyle(
-                color = MaterialTheme.colorScheme.onSurface,
+                color = if (isAutoIncremented) autoIncrementColor else MaterialTheme.colorScheme.onSurface,
                 fontSize = 26.sp,
                 fontWeight = FontWeight.Black,
                 fontFamily = FontFamily.Monospace,

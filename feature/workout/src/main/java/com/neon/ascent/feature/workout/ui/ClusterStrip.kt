@@ -30,6 +30,7 @@ fun ClusterSetRow(
     sets: List<SetLog>,
     previousSets: List<SetLog>,
     previousWeight: Float? = null,
+    previousReps: Int? = null,
     zoomLevel: Float = 1.0f,
     onUpdateWeight: (Float) -> Unit,
     onUpdateGoal: (String) -> Unit,
@@ -41,7 +42,7 @@ fun ClusterSetRow(
     val isCompleted = sets.filter { it.type == SetType.REST_PAUSE }.all { it.isCompleted } && sets.isNotEmpty()
     val weight = sets.firstOrNull()?.weight ?: 0f
     val goalReps = sets.firstOrNull()?.goalReps ?: ""
-    val prevTotalReps = previousSets.sumOf { it.reps }
+    val prevTotalReps = if (previousSets.isNotEmpty()) previousSets.sumOf { it.reps } else (previousReps ?: 0)
     val weightPlaceholder = previousWeight?.let { if (it % 1 == 0f) it.toInt().toString() else it.toString() } ?: "0"
 
     val rowGreenHighlight = if (theme.mode == VisualMode.STEVE) {
@@ -111,8 +112,18 @@ fun ClusterSetRow(
                         .padding(vertical = 4.dp)
                 ) {
                     Column {
+                        val prevW = previousWeight ?: previousSets.firstOrNull()?.weight
+                        val prevWeightStr = if (prevW != null && prevW > 0f) {
+                            if (prevW % 1f == 0f) "${prevW.toInt()} lbs" else "$prevW lbs"
+                        } else null
+                        val prevText = when {
+                            prevWeightStr != null && prevTotalReps > 0 -> "$prevWeightStr · $prevTotalReps total"
+                            prevWeightStr != null -> prevWeightStr
+                            prevTotalReps > 0 -> "${prevTotalReps} total"
+                            else -> "-"
+                        }
                         Text(
-                            if (prevTotalReps > 0) "${prevTotalReps} total" else "-",
+                            prevText,
                             color = theme.inkMuted,
                             fontSize = 12.sp
                         )
@@ -136,11 +147,16 @@ val stretchColor = if (theme.mode == VisualMode.STEVE) theme.ink else Color(0xFF
                 }
             }
 
+            val isAutoInc = sets.any { it.isAutoIncremented }
+            val autoIncReason = sets.firstOrNull { it.isAutoIncremented }?.autoIncrementReason
+
             // Weight Input
             EditableValueBox(
                 value = if (weight % 1 == 0f) weight.toInt().toString() else weight.toString(),
                 onValueChange = { it.toFloatOrNull()?.let { w -> onUpdateWeight(w) } },
                 placeholder = weightPlaceholder,
+                isAutoIncremented = isAutoInc,
+                autoIncrementReason = autoIncReason,
                 modifier = Modifier.weight(1.5f),
                 keyboardType = KeyboardType.Decimal
             )

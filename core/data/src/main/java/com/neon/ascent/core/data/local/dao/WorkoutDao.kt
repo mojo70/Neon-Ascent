@@ -59,6 +59,18 @@ interface WorkoutDao {
     @Query("DELETE FROM user_workout_profiles WHERE userId = :userId")
     suspend fun deleteUserProfile(userId: String)
 
+    @Upsert
+    suspend fun upsertRoutineCustomization(customization: UserRoutineCustomizationEntity)
+
+    @Query("SELECT * FROM user_routine_customizations WHERE routineId = :routineId")
+    fun getRoutineCustomization(routineId: String): Flow<UserRoutineCustomizationEntity?>
+
+    @Query("SELECT * FROM user_routine_customizations")
+    fun getAllRoutineCustomizations(): Flow<List<UserRoutineCustomizationEntity>>
+
+    @Query("DELETE FROM user_routine_customizations WHERE routineId = :routineId")
+    suspend fun deleteRoutineCustomization(routineId: String)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertDeloadWindow(window: DeloadWindowEntity)
 

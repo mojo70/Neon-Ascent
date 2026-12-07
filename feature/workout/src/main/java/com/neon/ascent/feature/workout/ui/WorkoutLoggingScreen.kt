@@ -213,6 +213,7 @@ fun WorkoutLoggingScreen(
                             onUpdateCustomNumpad = { viewModel.setUseCustomNumpadInFocusMode(it) },
                             onUpdateCyberCrappRotationMode = { viewModel.setCyberCrappRotationMode(it) },
                             onUpdateRoutineSchedule = { id, days -> viewModel.updateRoutineSchedule(id, days) },
+                            onResetRoutineCustomizations = { uiState.activeRoutine?.id?.let { viewModel.resetRoutineToDefaults(it) } },
                             onStartDeload = { viewModel.startManualDeload() },
                             onEndDeloadEarly = { viewModel.endDeloadEarly() }
                         )
@@ -929,11 +930,14 @@ fun FocusWorkoutContent(
                     val clusterKey = clusterSets.firstOrNull()?.workoutLogId ?: "cluster_$index"
                     key(clusterKey) {
                         val prevClusterSets = previousSets.filter { it.clusterMiniSetIndex != null }
-                        val prevW = prevClusterSets.firstOrNull()?.weight
+                        val pState = uiState.progressionStates[log.exerciseId]
+                        val prevW = prevClusterSets.firstOrNull()?.weight ?: pState?.weightAtBest
+                        val prevR = if (prevClusterSets.isNotEmpty()) prevClusterSets.sumOf { it.reps } else (pState?.bestClusterReps ?: 0)
                         FocusClusterSetRow(
                             sets = clusterSets,
                             previousSets = prevClusterSets,
                             previousWeight = if (prevW != null && prevW > 0) prevW else null,
+                            previousReps = if (prevR > 0) prevR else null,
                             useCustomNumpad = uiState.useCustomNumpadInFocusMode,
                             onUpdateWeight = { weight -> clusterSets.forEach { viewModel.updateSet(it, weight = weight) } },
                             onClick = { showClusterDialogFor = clusterSets },
@@ -5381,11 +5385,13 @@ fun WorkoutLogCard(
                     val clusterKey = clusterSets.firstOrNull()?.workoutLogId ?: "cluster_$index"
                     key(clusterKey) {
                         val prevClusterSets = previousSets.filter { it.clusterMiniSetIndex != null }
-                        val prevW = prevClusterSets.firstOrNull()?.weight ?: progressionState?.currentWeight
+                        val prevW = prevClusterSets.firstOrNull()?.weight ?: progressionState?.weightAtBest
+                        val prevR = if (prevClusterSets.isNotEmpty()) prevClusterSets.sumOf { it.reps } else (progressionState?.bestClusterReps ?: 0)
                         ClusterSetRow(
                             sets = clusterSets,
                             previousSets = prevClusterSets,
                             previousWeight = if (prevW != null && prevW > 0) prevW else null,
+                            previousReps = if (prevR > 0) prevR else null,
                             zoomLevel = zoom,
                             onUpdateWeight = { weight -> clusterSets.forEach { viewModel.updateSet(it, weight = weight) } },
                             onUpdateGoal = { goal -> clusterSets.forEach { viewModel.updateSet(it, goalReps = goal) } },
@@ -5402,8 +5408,8 @@ fun WorkoutLogCard(
                         val prevWork = if (setTypeIndex >= 0) prevTypeSets.getOrNull(setTypeIndex) else null
                         val workPrevText = if (prevWork != null && prevWork.weight > 0) {
                             if (prevWork.reps > 0) "${prevWork.weight.toInt()} × ${prevWork.reps}" else "${prevWork.weight.toInt()}lbs"
-                        } else if (progressionState?.currentWeight != null && progressionState.currentWeight > 0) {
-                            "${progressionState.currentWeight.toInt()}lbs"
+                        } else if (s.type != SetType.WARMUP && progressionState?.weightAtBest != null && progressionState.weightAtBest > 0) {
+                            if (progressionState.bestClusterReps > 0) "${progressionState.weightAtBest.toInt()} lbs · ${progressionState.bestClusterReps} total" else "${progressionState.weightAtBest.toInt()}lbs"
                         } else "-"
 
                         SetLogRow(
@@ -5411,7 +5417,7 @@ fun WorkoutLogCard(
                             set = s,
                             showGoal = showGoalColumn,
                             previousData = workPrevText,
-                            previousWeight = prevWork?.weight ?: progressionState?.currentWeight,
+                            previousWeight = prevWork?.weight,
                             previousReps = prevWork?.reps,
                             zoomLevel = uiState.zoomLevel,
                             prescribedWeight = s.prescribedWeight,
@@ -6441,6 +6447,8 @@ fun EditableValueBox(
     placeholder: String = "0",
     enabled: Boolean = true,
     readOnly: Boolean = false,
+    isAutoIncremented: Boolean = false,
+    autoIncrementReason: String? = null,
     onFocusChanged: (Boolean) -> Unit = {}
 ) {
     val theme = LocalNeonTheme.current
@@ -6448,6 +6456,7 @@ fun EditableValueBox(
     val focusRequester = remember { FocusRequester() }
     var text by remember { mutableStateOf(if (value == "0" || value == "0.0") "" else value) }
     var isFocused by remember { mutableStateOf(false) }
+    var showInfoDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(value) {
         if (!isFocused || readOnly) {
@@ -6455,14 +6464,63 @@ fun EditableValueBox(
         }
     }
 
+    val autoIncrementColor = Color(0xFF00FF9C)
+
+    if (showInfoDialog) {
+        AlertDialog(
+            onDismissRequest = { showInfoDialog = false },
+            confirmButton = {
+                TextButton(onClick = { showInfoDialog = false }) {
+                    Text("DISMISS", color = autoIncrementColor, fontFamily = FontFamily.Monospace)
+                }
+            },
+            title = {
+                Text(
+                    text = "AUTO WEIGHT INCREMENT",
+                    color = autoIncrementColor,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 14.sp
+                )
+            },
+            text = {
+                Text(
+                    text = autoIncrementReason ?: "Working weight was automatically incremented because you reached your max rep goal.",
+                    color = Color.White,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp
+                )
+            },
+            containerColor = Color(0xFF101418),
+            shape = RoundedCornerShape(8.dp)
+        )
+    }
+
     Box(
         modifier = modifier
             .padding(horizontal = 4.dp)
             .background(if (enabled) (if (theme.mode == VisualMode.STEVE) theme.surface else theme.surfaceRaised) else Color.Transparent, RoundedCornerShape(4.dp))
+            .border(
+                width = if (isAutoIncremented) 1.dp else 0.dp,
+                color = if (isAutoIncremented) autoIncrementColor else Color.Transparent,
+                shape = RoundedCornerShape(4.dp)
+            )
             .clickable(enabled = enabled) { focusRequester.requestFocus() }
             .padding(vertical = 4.dp),
         contentAlignment = Alignment.Center
     ) {
+        if (isAutoIncremented) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.TrendingUp,
+                contentDescription = "Auto Incremented",
+                tint = autoIncrementColor,
+                modifier = Modifier
+                    .size(12.dp)
+                    .align(Alignment.TopEnd)
+                    .clickable { showInfoDialog = true }
+            )
+        }
+
         if (text.isEmpty()) {
             Text(
                 text = placeholder,
@@ -6490,7 +6548,7 @@ fun EditableValueBox(
             },
             enabled = enabled,
             textStyle = TextStyle(
-                color = if (enabled) theme.ink else theme.inkMuted,
+                color = if (isAutoIncremented) autoIncrementColor else if (enabled) theme.ink else theme.inkMuted,
                 fontSize = 14.sp,
                 textAlign = TextAlign.Center,
                 fontFamily = FontFamily.Monospace

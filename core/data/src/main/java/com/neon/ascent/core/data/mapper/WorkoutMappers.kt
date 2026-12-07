@@ -272,7 +272,9 @@ fun SetLogEntity.toDomain() = SetLog(
     prescribedReps = prescribedReps,
     percentOfMax = percentOfMax,
     isAmrap = isAmrap,
-    accommodatingLoad = accommodatingLoad
+    accommodatingLoad = accommodatingLoad,
+    isAutoIncremented = isAutoIncremented,
+    autoIncrementReason = autoIncrementReason
 )
 
 fun SetLog.toEntity() = SetLogEntity(
@@ -294,7 +296,9 @@ fun SetLog.toEntity() = SetLogEntity(
     prescribedReps = prescribedReps,
     percentOfMax = percentOfMax,
     isAmrap = isAmrap,
-    accommodatingLoad = accommodatingLoad
+    accommodatingLoad = accommodatingLoad,
+    isAutoIncremented = isAutoIncremented,
+    autoIncrementReason = autoIncrementReason
 )
 
 fun UserWorkoutProfileEntity.toDomain() = UserWorkoutProfile(

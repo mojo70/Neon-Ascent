@@ -14,6 +14,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -174,6 +175,8 @@ fun FocusSetLogRow(
                     keyboardType = KeyboardType.Decimal,
                     imeAction = ImeAction.Next,
                     readOnly = useCustomNumpad,
+                    isAutoIncremented = set.isAutoIncremented,
+                    autoIncrementReason = set.autoIncrementReason,
                     onValueChange = { str ->
                         if (str.isEmpty()) {
                             onUpdateWeight(0f)
@@ -261,6 +264,8 @@ private fun FocusValueBox(
     keyboardType: KeyboardType,
     imeAction: ImeAction,
     readOnly: Boolean = false,
+    isAutoIncremented: Boolean = false,
+    autoIncrementReason: String? = null,
     onValueChange: (String) -> Unit,
     onImeAction: () -> Unit,
     onFocusChanged: (Boolean) -> Unit,
@@ -271,6 +276,7 @@ private fun FocusValueBox(
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
     var isFocused by remember { mutableStateOf(false) }
+    var showInfoDialog by remember { mutableStateOf(false) }
 
     val rawText = if (value == "0" || value == "0.0") "" else value
     var textFieldValue by remember { mutableStateOf(TextFieldValue(rawText)) }
@@ -283,6 +289,37 @@ private fun FocusValueBox(
     }
 
     val primaryColor = MaterialTheme.colorScheme.primary
+    val autoIncrementColor = Color(0xFF00FF9C)
+
+    if (showInfoDialog) {
+        AlertDialog(
+            onDismissRequest = { showInfoDialog = false },
+            confirmButton = {
+                TextButton(onClick = { showInfoDialog = false }) {
+                    Text("DISMISS", color = autoIncrementColor, fontFamily = FontFamily.Monospace)
+                }
+            },
+            title = {
+                Text(
+                    text = "AUTO WEIGHT INCREMENT",
+                    color = autoIncrementColor,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 14.sp
+                )
+            },
+            text = {
+                Text(
+                    text = autoIncrementReason ?: "Working weight was automatically incremented because you reached your max rep goal.",
+                    color = Color.White,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp
+                )
+            },
+            containerColor = Color(0xFF101418),
+            shape = RoundedCornerShape(8.dp)
+        )
+    }
 
     Box(
         modifier = modifier
@@ -293,7 +330,7 @@ private fun FocusValueBox(
             )
             .border(
                 width = if (isFocused) 2.dp else 1.dp,
-                color = if (isFocused) primaryColor else theme.hairline,
+                color = if (isAutoIncremented) autoIncrementColor else if (isFocused) primaryColor else theme.hairline,
                 shape = RoundedCornerShape(8.dp)
             )
             .clickable { focusRequester.requestFocus() }
@@ -303,12 +340,24 @@ private fun FocusValueBox(
         // Label overlay in top-left
         Text(
             text = label,
-            color = if (isFocused) primaryColor else theme.inkMuted,
+            color = if (isAutoIncremented) autoIncrementColor else if (isFocused) primaryColor else theme.inkMuted,
             fontSize = 9.sp,
             fontWeight = FontWeight.Black,
             fontFamily = FontFamily.Monospace,
             modifier = Modifier.align(Alignment.TopStart)
         )
+
+        if (isAutoIncremented) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.TrendingUp,
+                contentDescription = "Auto Incremented",
+                tint = autoIncrementColor,
+                modifier = Modifier
+                    .size(16.dp)
+                    .align(Alignment.TopEnd)
+                    .clickable { showInfoDialog = true }
+            )
+        }
 
         if (textFieldValue.text.isEmpty()) {
             Text(
@@ -337,7 +386,7 @@ private fun FocusValueBox(
                 }
             },
             textStyle = TextStyle(
-                color = MaterialTheme.colorScheme.onSurface,
+                color = if (isAutoIncremented) autoIncrementColor else MaterialTheme.colorScheme.onSurface,
                 fontSize = 26.sp,
                 fontWeight = FontWeight.Black,
                 fontFamily = FontFamily.Monospace,

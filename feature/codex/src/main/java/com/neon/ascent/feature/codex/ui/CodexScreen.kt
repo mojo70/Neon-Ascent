@@ -120,7 +120,8 @@ fun CodexScreen(
     if (uiState.selectedExerciseId != null) {
         ExerciseDossierPane(
             uiState = uiState,
-            onBack = { viewModel.selectExercise(null) }
+            onBack = { viewModel.selectExercise(null) },
+            onSetTargetWeight = { viewModel.setDossierTargetWeight(it) }
         )
     } else if (uiState.selectedMarkerKey != null) {
         MarkerDossierPane(
@@ -220,7 +221,8 @@ fun CodexScreen(
                             onPeriodSelected = { viewModel.selectPeriod(it) },
                             onExerciseSelected = { viewModel.selectExercise(it) },
                             onQueryChanged = { viewModel.updateSearchQuery(it) },
-                            onSelectSession = { viewModel.selectSession(it) }
+                            onSelectSession = { viewModel.selectSession(it) },
+                            onToggleStrengthProgressPercentage = { viewModel.toggleStrengthProgressPercentage() }
                         )
                         CodexWing.VITALS -> VitalsWing(
                             uiState = uiState,
@@ -357,7 +359,8 @@ fun OpsLogWing(
     onPeriodSelected: (CodexPeriod) -> Unit,
     onExerciseSelected: (String) -> Unit,
     onQueryChanged: (String) -> Unit,
-    onSelectSession: (String) -> Unit = {}
+    onSelectSession: (String) -> Unit = {},
+    onToggleStrengthProgressPercentage: () -> Unit = {}
 ) {
     if (isLoading) {
         LoadingWing("SCANNING_OPS_LOG")
@@ -431,7 +434,10 @@ fun OpsLogWing(
 
         // Strength Board
         SectionHeader("STRENGTH_BOARD")
-        StrengthBoardCard(uiState.strengthBoard)
+        StrengthBoardCard(
+            boardState = uiState.strengthBoard,
+            onToggleProgressPercentage = onToggleStrengthProgressPercentage
+        )
 
         Spacer(modifier = Modifier.height(24.dp))
 
@@ -3588,7 +3594,8 @@ fun formatVolume(volume: Long): String {
 @Composable
 fun ExerciseDossierPane(
     uiState: CodexUiState,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onSetTargetWeight: (Float) -> Unit = {}
 ) {
     val dossier = uiState.dossier
     Scaffold(
@@ -3613,6 +3620,8 @@ fun ExerciseDossierPane(
             return@Scaffold
         }
 
+        val currentW = dossier.weightSeries.lastOrNull()?.value ?: 0f
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -3620,6 +3629,116 @@ fun ExerciseDossierPane(
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp)
         ) {
+            // Progression Velocity & Target Date Cards Row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // Velocity Card
+                Surface(
+                    modifier = Modifier.weight(1f),
+                    color = cardSurfaceColor(),
+                    shape = RoundedCornerShape(4.dp),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.05f))
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text(
+                            text = "WEEKLY VELOCITY",
+                            color = Color.Gray,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        val velStr = if (dossier.weeklyVelocityLbs > 0f) "+${String.format(Locale.US, "%.1f", dossier.weeklyVelocityLbs)} LBS/WK" else "STATIONARY"
+                        Text(
+                            text = velStr,
+                            color = if (dossier.weeklyVelocityLbs > 0f) Color(0xFF00FF9C) else Color.Gray,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Black,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                }
+
+                // Target Date Card
+                Surface(
+                    modifier = Modifier.weight(1.3f),
+                    color = cardSurfaceColor(),
+                    shape = RoundedCornerShape(4.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f))
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text(
+                            text = "GOAL TARGET PREDICTION",
+                            color = MaterialTheme.colorScheme.primary,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        val predStr = dossier.predictedTargetDate?.toString() ?: "ESTIMATING..."
+                        Text(
+                            text = if (dossier.targetWeightLbs > 0f) "${dossier.targetWeightLbs.toInt()} LBS @ $predStr" else "SET GOAL TARGET",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Black,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        if (dossier.predictionConfidenceText != null) {
+                            Text(
+                                text = dossier.predictionConfidenceText,
+                                color = Color.Gray,
+                                fontSize = 8.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // Target Weight Adjuster Bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(cardSurfaceColor(), RoundedCornerShape(4.dp))
+                    .padding(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "TARGET GOAL: ${dossier.targetWeightLbs.toInt()} LBS",
+                    color = Color.White,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(5f, 10f, 25f).forEach { inc ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f))
+                                .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f), RoundedCornerShape(4.dp))
+                                .clickable { onSetTargetWeight(currentW + inc) }
+                                .padding(horizontal = 6.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = "+${inc.toInt()} LBS",
+                                color = MaterialTheme.colorScheme.primary,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
             SectionHeader("PROGRESSION_STEP_FUNCTION")
             DossierChart(dossier)
 
@@ -3649,24 +3768,60 @@ fun DossierChart(dossier: ExerciseDossier) {
     Canvas(
         modifier = Modifier
             .fillMaxWidth()
-            .height(200.dp)
+            .height(220.dp)
             .background(cardSurfaceColor(), RoundedCornerShape(4.dp))
             .padding(16.dp)
     ) {
         val data = dossier.weightSeries
         if (data.isEmpty()) return@Canvas
 
-        val maxVal = data.maxOf { it.value }.coerceAtLeast(1f)
+        val targetW = dossier.targetWeightLbs
+        val maxVal = maxOf(data.maxOf { it.value }, if (targetW > 0f) targetW else 0f).coerceAtLeast(1f)
         val minVal = data.minOf { it.value }.coerceAtMost(maxVal - 1f)
         val range = (maxVal - minVal).coerceAtLeast(1f)
 
+        // Draw Target Horizon Line if present
+        if (targetW > 0f) {
+            val targetY = size.height - ((targetW - minVal) / range * size.height)
+            drawLine(
+                color = Color(0xFFFF8C00),
+                start = Offset(0f, targetY),
+                end = Offset(size.width, targetY),
+                strokeWidth = 1.dp.toPx(),
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 10f), 0f)
+            )
+        }
+
+        // Draw Historical Trend Line
         val path = Path()
+        val numPoints = data.size + (if (targetW > data.last().value) 1 else 0)
+        val stepX = size.width / (numPoints - 1).coerceAtLeast(1)
+
         data.forEachIndexed { index, point ->
-            val x = index * (size.width / (data.size - 1).coerceAtLeast(1))
+            val x = index * stepX
             val y = size.height - ((point.value - minVal) / range * size.height)
             if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            drawCircle(Color(0xFF00CCFF), radius = 3.dp.toPx(), center = Offset(x, y))
         }
         drawPath(path, Color(0xFF00CCFF), style = Stroke(2.dp.toPx()))
+
+        // Draw Projection Vector to Target Line
+        if (targetW > data.last().value && data.size >= 2) {
+            val lastIdx = data.size - 1
+            val startX = lastIdx * stepX
+            val startY = size.height - ((data.last().value - minVal) / range * size.height)
+            val endX = size.width
+            val endY = size.height - ((targetW - minVal) / range * size.height)
+
+            drawLine(
+                color = Color(0xFF00FF9C),
+                start = Offset(startX, startY),
+                end = Offset(endX, endY),
+                strokeWidth = 2.dp.toPx(),
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
+            )
+            drawCircle(Color(0xFF00FF9C), radius = 4.dp.toPx(), center = Offset(endX, endY))
+        }
     }
 }
 
@@ -3993,7 +4148,8 @@ fun SessionHeatmap(
 
 @Composable
 fun StrengthBoardCard(
-    boardState: StrengthBoardState
+    boardState: StrengthBoardState,
+    onToggleProgressPercentage: () -> Unit = {}
 ) {
     Column(
         modifier = Modifier
@@ -4007,33 +4163,59 @@ fun StrengthBoardCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "STRENGTH_BOARD // 6_PILLARS",
-                color = MaterialTheme.colorScheme.primary,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                fontFamily = FontFamily.Monospace
-            )
-            Text(
-                text = "BW: ${String.format(Locale.US, "%.1f kg", boardState.bodyWeightKg)} · ${boardState.userSex}",
-                color = Color.Gray,
-                fontSize = 10.sp,
-                fontFamily = FontFamily.Monospace
-            )
+            Column {
+                Text(
+                    text = "STRENGTH_BOARD // 6_PILLARS",
+                    color = MaterialTheme.colorScheme.primary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "BW: ${String.format(Locale.US, "%.1f kg", boardState.bodyWeightKg)} · ${boardState.userSex}",
+                    color = Color.Gray,
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(Color.White.copy(alpha = 0.05f))
+                    .border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(4.dp))
+                    .clickable { onToggleProgressPercentage() }
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = if (boardState.showProgressPercentage) "% ON" else "% OFF",
+                    color = if (boardState.showProgressPercentage) MaterialTheme.colorScheme.primary else Color.Gray,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
         }
 
         Spacer(modifier = Modifier.height(16.dp))
 
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             boardState.rows.forEach { row ->
-                StrengthPillarRowItem(row)
+                StrengthPillarRowItem(
+                    row = row,
+                    showProgressPercentage = boardState.showProgressPercentage
+                )
             }
         }
     }
 }
 
 @Composable
-fun StrengthPillarRowItem(row: StrengthPillarRow) {
+fun StrengthPillarRowItem(
+    row: StrengthPillarRow,
+    showProgressPercentage: Boolean = true
+) {
     var isExpanded by remember { mutableStateOf(false) }
 
     val tierColor = when (row.tier) {
@@ -4058,38 +4240,51 @@ fun StrengthPillarRowItem(row: StrengthPillarRow) {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 8.dp)
+            ) {
                 Text(
                     text = row.pillarName.uppercase(),
                     color = Color.White,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 if (row.exerciseName != null) {
                     Text(
                         text = row.exerciseName,
                         color = Color.Gray,
                         fontSize = 9.sp,
-                        fontFamily = FontFamily.Monospace
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
 
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 if (!row.isUnrated) {
                     Text(
                         text = "${row.e1rmLbs.toInt()} lbs",
                         color = Color.White,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Black,
-                        fontFamily = FontFamily.Monospace
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1
                     )
                     Text(
                         text = "${String.format(Locale.US, "%.2f", row.bwRatio)}x",
                         color = Color.Gray,
                         fontSize = 10.sp,
-                        fontFamily = FontFamily.Monospace
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1
                     )
                 }
 
@@ -4100,11 +4295,13 @@ fun StrengthPillarRowItem(row: StrengthPillarRow) {
                         .padding(horizontal = 6.dp, vertical = 3.dp)
                 ) {
                     Text(
-                        text = row.tier.displayName,
+                        text = row.tier.displayName.replace("_", " "),
                         color = tierColor,
                         fontSize = 9.sp,
                         fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
@@ -4113,6 +4310,8 @@ fun StrengthPillarRowItem(row: StrengthPillarRow) {
         // Progress Bar to Next Tier
         if (!row.isUnrated && row.nextTierName != null) {
             Spacer(modifier = Modifier.height(8.dp))
+            val pctInt = (row.progressToNextTier * 100).toInt()
+            val nextTierFormatted = row.nextTierName.replace("_", " ")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 LinearProgressIndicator(
                     progress = { row.progressToNextTier },
@@ -4124,8 +4323,14 @@ fun StrengthPillarRowItem(row: StrengthPillarRow) {
                     trackColor = Color.White.copy(alpha = 0.1f)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
+                val targetText = if (showProgressPercentage) {
+                    val addedStr = if (row.nextTierAddedWeightLbs != null) " · +${row.nextTierAddedWeightLbs.toInt()} lbs added" else ""
+                    "$pctInt% to $nextTierFormatted (${row.nextTierWeightLbs.toInt()} lbs$addedStr)"
+                } else {
+                    "NEXT: $nextTierFormatted"
+                }
                 Text(
-                    text = "NEXT: ${row.nextTierName}",
+                    text = targetText,
                     color = Color.Gray,
                     fontSize = 8.sp,
                     fontFamily = FontFamily.Monospace
@@ -4144,6 +4349,19 @@ fun StrengthPillarRowItem(row: StrengthPillarRow) {
                 fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace
             )
+            if (row.nextTierName != null && row.nextTierWeightLbs > 0f) {
+                Spacer(modifier = Modifier.height(4.dp))
+                val pctInt = (row.progressToNextTier * 100).toInt()
+                val addedInfo = if (row.nextTierAddedWeightLbs != null) " (Belt Load Needed: +${row.nextTierAddedWeightLbs.toInt()} lbs)" else ""
+                val nextTierFormatted = row.nextTierName.replace("_", " ")
+                Text(
+                    text = "TARGET: $pctInt% to $nextTierFormatted — ${row.nextTierWeightLbs.toInt()} lbs e1RM$addedInfo",
+                    color = tierColor,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
         }
     }
 }
@@ -4222,7 +4440,12 @@ fun StallCardItem(item: StallItem) {
                 color = Color.White,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
-                fontFamily = FontFamily.Monospace
+                fontFamily = FontFamily.Monospace,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 8.dp),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
 
             Box(
@@ -4236,7 +4459,9 @@ fun StallCardItem(item: StallItem) {
                     color = Color(0xFFFF8C00),
                     fontSize = 9.sp,
                     fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
         }

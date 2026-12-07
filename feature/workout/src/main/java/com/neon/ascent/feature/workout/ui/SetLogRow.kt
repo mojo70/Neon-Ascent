@@ -162,6 +162,8 @@ fun SetLogRow(
                 value = if (set.weight % 1 == 0f) set.weight.toInt().toString() else set.weight.toString(),
                 onValueChange = { it.toFloatOrNull()?.let { w -> onUpdateWeight(w) } },
                 placeholder = weightPlaceholder,
+                isAutoIncremented = set.isAutoIncremented,
+                autoIncrementReason = set.autoIncrementReason,
                 modifier = Modifier.weight(1.5f),
                 keyboardType = KeyboardType.Decimal
             )
