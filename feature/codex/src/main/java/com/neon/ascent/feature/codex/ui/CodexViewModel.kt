@@ -1656,6 +1656,17 @@ class CodexViewModel @Inject constructor(
                     }
                 )
 
+                fun isBodyweightExercise(ex: Exercise): Boolean {
+                    return ex.implement == Implement.BODYWEIGHT ||
+                           ex.equipment.any { it.equals("Bodyweight", ignoreCase = true) } ||
+                           ex.familyId in setOf("pull_up", "chin_up", "dip", "pushup") ||
+                           ex.id in setOf(
+                               "weighted_pullups", "pullup_bodyweight", "chinup_weighted", "chinup_bodyweight",
+                               "weighted_dip", "dip_bodyweight", "pushup_bodyweight", "decline_pushup_bodyweight",
+                               "atlas_pushup_bodyweight", "inverted_row"
+                           )
+                }
+
                 val rows = pillars.map { (pillarKey, pillarName, filter) ->
                     val matchingExs = exercises.filter(filter)
                     var bestAcc: ExerciseAccomplishments? = null
@@ -1668,7 +1679,19 @@ class CodexViewModel @Inject constructor(
                         val date = acc.maxOneRepMaxDate ?: acc.heaviestWeightDate ?: continue
                         if (date.isBefore(cutoff180Days)) continue
 
-                        val e1rm = acc.maxEstimatedOneRepMax
+                        val isBw = isBodyweightExercise(ex)
+
+                        val w1 = acc.maxOneRepMaxWeight
+                        val r1 = acc.maxOneRepMaxReps
+                        val e1rm1 = if (r1 > 0) com.neon.ascent.core.domain.workout.rules.AccomplishmentEngine.calculateEstimatedOneRepMax(if (isBw) bwLbs + w1 else w1, r1) else 0f
+
+                        val w2 = acc.heaviestWeight
+                        val r2 = acc.heaviestWeightReps
+                        val e1rm2 = if (r2 > 0) com.neon.ascent.core.domain.workout.rules.AccomplishmentEngine.calculateEstimatedOneRepMax(if (isBw) bwLbs + w2 else w2, r2) else 0f
+
+                        val e1rm = if (isBw) maxOf(e1rm1, e1rm2) else maxOf(acc.maxEstimatedOneRepMax, e1rm1, e1rm2)
+                        if (e1rm <= 0f) continue
+
                         val priority = getPillarPriority(pillarKey, ex)
 
                         if (priority > bestPriority || (priority == bestPriority && e1rm > bestE1rm)) {
@@ -1712,8 +1735,12 @@ class CodexViewModel @Inject constructor(
                             else -> Triple(StrengthTier.LEGENDARY, null, 1.0f)
                         }
 
-                        val dateStr = bestAcc.maxOneRepMaxDate?.atZone(ZoneId.systemDefault())?.toLocalDate()?.toString() ?: ""
-                        val summary = "Estimated from ${bestAcc.heaviestWeightReps} @ ${bestAcc.heaviestWeight.toInt()} lbs on $dateStr"
+                        val dateStr = bestAcc.maxOneRepMaxDate?.atZone(ZoneId.systemDefault())?.toLocalDate()?.toString()
+                            ?: bestAcc.heaviestWeightDate?.atZone(ZoneId.systemDefault())?.toLocalDate()?.toString()
+                            ?: ""
+                        val weightLabel = if (bestAcc.heaviestWeight <= 0f) "BW" else "${bestAcc.heaviestWeight.toInt()} lbs"
+                        val repsCount = if (bestAcc.heaviestWeightReps > 0) bestAcc.heaviestWeightReps else bestAcc.maxOneRepMaxReps
+                        val summary = "Estimated from $repsCount @ $weightLabel on $dateStr"
 
                         StrengthPillarRow(
                             pillarKey = pillarKey,

@@ -27,7 +27,7 @@ object AccomplishmentEngine {
         sessionDate: Instant = Instant.now()
     ): ExerciseAccomplishments {
         var base = currentAccomplishments ?: ExerciseAccomplishments(exerciseId = exerciseId)
-        val validSets = completedSets.filter { it.isCompleted && it.weight > 0f }
+        val validSets = completedSets.filter { it.isCompleted && it.reps > 0 && it.weight >= 0f }
         if (validSets.isEmpty()) return base
 
         // 1. Session Volume (working sets and non-warmup sets primarily, or all completed sets)
