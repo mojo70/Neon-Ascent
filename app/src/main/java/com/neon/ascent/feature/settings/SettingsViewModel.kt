@@ -53,6 +53,7 @@ import com.neon.ascent.core.data.repository.SelfMapRepository
 import com.neon.ascent.core.data.datastore.WorkoutPreferencesDataStore
 import com.neon.ascent.core.domain.goals.models.DirectiveIntakeMode
 import com.neon.ascent.core.domain.selfmap.SelfMapIntakeMode
+import com.neon.ascent.core.domain.workout.models.UnitSystem
 import com.neon.ascent.core.domain.workout.models.WorkoutLayoutMode
 
 data class BackupPreview(
@@ -550,6 +551,15 @@ class SettingsViewModel @Inject constructor(
             if (char != null && !char.units.equals(unit, ignoreCase = true)) {
                 val updatedChar = char.convertUnits(unit)
                 characterRepository.saveCharacter(updatedChar)
+            }
+            val targetUnitSystem = if (unit.equals("Imperial", ignoreCase = true)) {
+                UnitSystem.IMPERIAL
+            } else {
+                UnitSystem.METRIC
+            }
+            val workoutProfile = workoutRepository.getUserProfile("default_user").first()
+            if (workoutProfile != null && workoutProfile.unitSystem != targetUnitSystem) {
+                workoutRepository.saveUserProfile(workoutProfile.copy(unitSystem = targetUnitSystem))
             }
         }
     }

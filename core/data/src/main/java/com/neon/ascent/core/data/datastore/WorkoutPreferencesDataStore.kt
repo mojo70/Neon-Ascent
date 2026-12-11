@@ -15,6 +15,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 
 private val Context.workoutDataStore: DataStore<Preferences> by preferencesDataStore(name = "workout_preferences")
 
@@ -22,11 +23,20 @@ private val Context.workoutDataStore: DataStore<Preferences> by preferencesDataS
 class WorkoutPreferencesDataStore @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
+    companion object {
+        /**
+         * Bump whenever AccomplishmentEngine rules change and persisted
+         * exercise_accomplishments rows need a one-time lossless rebuild from set_logs.
+         */
+        const val CURRENT_ACCOMPLISHMENTS_RECOMPUTE_VERSION = 1
+    }
+
     private object Keys {
         val WORKOUT_LAYOUT_MODE = stringPreferencesKey("workoutLayoutMode")
         val USE_CUSTOM_NUMPAD_FOCUS_MODE = booleanPreferencesKey("useCustomNumpadFocusMode")
         val CYBER_CRAPP_ROTATION_MODE = stringPreferencesKey("cyberCrappRotationMode")
         val PREFER_NATIVE_OVER_HEAVY = booleanPreferencesKey("preferNativeOverHeavy")
+        val ACCOMPLISHMENTS_RECOMPUTE_VERSION = intPreferencesKey("accomplishmentsRecomputeVersion")
     }
 
     private val dataStore = context.workoutDataStore
@@ -65,6 +75,10 @@ class WorkoutPreferencesDataStore @Inject constructor(
         prefs[Keys.PREFER_NATIVE_OVER_HEAVY] ?: true
     }
 
+    val accomplishmentsRecomputeVersion: Flow<Int> = dataStore.data.map { prefs ->
+        prefs[Keys.ACCOMPLISHMENTS_RECOMPUTE_VERSION] ?: 0
+    }
+
     suspend fun setWorkoutLayoutMode(mode: WorkoutLayoutMode) {
         dataStore.edit { prefs ->
             prefs[Keys.WORKOUT_LAYOUT_MODE] = mode.name
@@ -86,6 +100,12 @@ class WorkoutPreferencesDataStore @Inject constructor(
     suspend fun setPreferNativeOverHeavy(enabled: Boolean) {
         dataStore.edit { prefs ->
             prefs[Keys.PREFER_NATIVE_OVER_HEAVY] = enabled
+        }
+    }
+
+    suspend fun setAccomplishmentsRecomputeVersion(version: Int) {
+        dataStore.edit { prefs ->
+            prefs[Keys.ACCOMPLISHMENTS_RECOMPUTE_VERSION] = version
         }
     }
 }

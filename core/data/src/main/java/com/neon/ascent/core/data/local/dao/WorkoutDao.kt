@@ -101,6 +101,25 @@ interface WorkoutDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAccomplishments(entity: ExerciseAccomplishmentsEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAccomplishmentsBatch(entities: List<ExerciseAccomplishmentsEntity>)
+
+    @Query("DELETE FROM exercise_accomplishments WHERE exerciseId IN (:exerciseIds)")
+    suspend fun deleteAccomplishmentsForExercises(exerciseIds: List<String>)
+
+    @Transaction
+    suspend fun replaceAccomplishmentsForExercises(
+        exerciseIdsToDelete: List<String>,
+        updatedEntities: List<ExerciseAccomplishmentsEntity>
+    ) {
+        exerciseIdsToDelete.chunked(500).forEach { chunk ->
+            deleteAccomplishmentsForExercises(chunk)
+        }
+        if (updatedEntities.isNotEmpty()) {
+            insertAccomplishmentsBatch(updatedEntities)
+        }
+    }
+
     @Query("SELECT * FROM exercise_accomplishments WHERE exerciseId = :exerciseId")
     fun getAccomplishments(exerciseId: String): Flow<ExerciseAccomplishmentsEntity?>
 

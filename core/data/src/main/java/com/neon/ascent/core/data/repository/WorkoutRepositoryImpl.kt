@@ -12,6 +12,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import android.content.Context
 import android.util.Log
 import androidx.work.ListenableWorker
@@ -26,6 +28,8 @@ class WorkoutRepositoryImpl @Inject constructor(
     private val workoutDao: WorkoutDao,
     @ApplicationContext private val context: Context
 ) : WorkoutRepository {
+
+    private val accomplishmentsRecomputeMutex = Mutex()
 
     override fun getAllSessions(): Flow<List<WorkoutSession>> =
         workoutDao.getAllSessions().map { entities -> entities.map { it.toDomain() } }
@@ -3003,6 +3007,55 @@ class WorkoutRepositoryImpl @Inject constructor(
 
     override suspend fun saveAccomplishments(accomplishments: ExerciseAccomplishments) {
         workoutDao.insertAccomplishments(accomplishments.toEntity())
+    }
+
+    override suspend fun recomputeAllAccomplishments() {
+        accomplishmentsRecomputeMutex.withLock {
+            val allSessions = workoutDao.getAllSessionsWithDetails().first()
+                .sortedBy { it.session.date }
+            val seenExerciseIds = linkedSetOf<String>()
+            val byExercise = linkedMapOf<String, ExerciseAccomplishments>()
+
+            for (sessionWithLogs in allSessions) {
+                val sessionDate = sessionWithLogs.session.date
+                for (logWithSets in sessionWithLogs.logs) {
+                    val exId = logWithSets.log.exerciseId
+                    seenExerciseIds.add(exId)
+                    val domainSets = logWithSets.sets.map { it.toDomain() }
+                    byExercise[exId] = com.neon.ascent.core.domain.workout.rules.AccomplishmentEngine
+                        .evaluateAccomplishments(
+                            exerciseId = exId,
+                            currentAccomplishments = byExercise[exId],
+                            completedSets = domainSets,
+                            sessionDate = sessionDate
+                        )
+                }
+            }
+
+            if (seenExerciseIds.isEmpty()) return@withLock
+
+            val updatedEntities = mutableListOf<ExerciseAccomplishmentsEntity>()
+            val exerciseIdsToDelete = mutableListOf<String>()
+            for (exId in seenExerciseIds) {
+                val recomputed = byExercise[exId]
+                if (recomputed != null &&
+                    com.neon.ascent.core.domain.workout.rules.AccomplishmentEngine.hasAnyAccomplishment(recomputed)
+                ) {
+                    updatedEntities.add(recomputed.toEntity())
+                } else {
+                    exerciseIdsToDelete.add(exId)
+                }
+            }
+
+            workoutDao.replaceAccomplishmentsForExercises(
+                exerciseIdsToDelete = exerciseIdsToDelete,
+                updatedEntities = updatedEntities
+            )
+            Log.i(
+                "WorkoutRepositoryImpl",
+                "Recomputed accomplishments from history: updated=${updatedEntities.size}, cleared=${exerciseIdsToDelete.size}"
+            )
+        }
     }
 
     override fun getFullHistory(): Flow<List<Pair<WorkoutSession, List<Pair<WorkoutLog, List<SetLog>>>>>> =

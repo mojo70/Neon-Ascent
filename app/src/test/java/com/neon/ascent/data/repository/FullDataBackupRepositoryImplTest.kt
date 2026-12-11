@@ -158,6 +158,12 @@ class FullDataBackupRepositoryImplTest {
         override suspend fun insertAccomplishments(entity: ExerciseAccomplishmentsEntity) {
             accomplishments[entity.exerciseId] = entity
         }
+        override suspend fun insertAccomplishmentsBatch(entities: List<ExerciseAccomplishmentsEntity>) {
+            entities.forEach { accomplishments[it.exerciseId] = it }
+        }
+        override suspend fun deleteAccomplishmentsForExercises(exerciseIds: List<String>) {
+            exerciseIds.forEach { accomplishments.remove(it) }
+        }
         override fun getAccomplishments(exerciseId: String): Flow<ExerciseAccomplishmentsEntity?> = flowOf(accomplishments[exerciseId])
         override fun getAllAccomplishments(): Flow<List<ExerciseAccomplishmentsEntity>> = flowOf(accomplishments.values.toList())
 

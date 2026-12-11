@@ -1599,7 +1599,11 @@ class FullDataBackupRepositoryImpl @Inject constructor(
                             weightKg = if (p.weightKg != 0f) p.weightKg else 75f,
                             gender = p.gender ?: "OTHER",
                             activityFactor = if (p.activityFactor != 0f) p.activityFactor else 1.2f,
-                            unitSystem = p.unitSystem ?: "METRIC",
+                            unitSystem = p.unitSystem ?: run {
+                                val fallbackUnit = payload.settingsPayload?.measurementUnit
+                                    ?: payload.characterPayload?.operativeProfile?.units
+                                if (fallbackUnit.equals("Imperial", ignoreCase = true)) "IMPERIAL" else "METRIC"
+                            },
                             activeProtocol = p.activeProtocol,
                             rotationIndex = p.rotationIndex,
                             scheduledDays = p.scheduledDays ?: "[]",
@@ -2314,6 +2318,9 @@ class FullDataBackupRepositoryImpl @Inject constructor(
                 } else if (mode == RestoreMode.REPLACE) {
                     workoutPreferencesDataStore.setPreferNativeOverHeavy(true)
                 }
+                // Force a lossless recomputation of exercise_accomplishments on next load so
+                // older backups with stretch/partial-polluted accomplishments self-heal.
+                workoutPreferencesDataStore.setAccomplishmentsRecomputeVersion(0)
                 healthPreferencesDataStore.setCodexPeriod(prefs.codexPeriod)
                 healthPreferencesDataStore.setCodexWing(prefs.codexWing)
                 healthPreferencesDataStore.setCodexLastExerciseId(prefs.codexLastExerciseId)

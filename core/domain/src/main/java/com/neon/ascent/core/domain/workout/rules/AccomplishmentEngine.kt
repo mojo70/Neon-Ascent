@@ -32,7 +32,7 @@ object AccomplishmentEngine {
 
         // 1. Session Volume (working sets excluding warmups and isometric stretch holds)
         val sessionVolume = validSets
-            .filter { it.type != SetType.WARMUP && it.type != SetType.STRETCH && !it.isLoadedStretch }
+            .filter { !isWarmupSet(it) && !isStretchSet(it) }
             .sumOf { (it.weight * it.reps).toDouble() }
             .toFloat()
 
@@ -45,11 +45,9 @@ object AccomplishmentEngine {
 
         // 2. Heaviest Weight & Max Reps at top weights (evaluated only on full-range working sets)
         validSets.forEach { set ->
-            val isFullWorkingSet = set.type != SetType.WARMUP &&
-                    set.type != SetType.STRETCH &&
-                    set.type != SetType.PARTIAL &&
-                    !set.isLoadedStretch &&
-                    !set.isLengthenedPartial
+            val isFullWorkingSet = !isWarmupSet(set) &&
+                    !isStretchSet(set) &&
+                    !isPartialSet(set)
 
             if (isFullWorkingSet) {
                 // Heaviest weight
@@ -83,7 +81,13 @@ object AccomplishmentEngine {
         }
 
         // 3. Cluster Performance (Rest-Pause)
-        val clusterSets = validSets.filter { it.type == SetType.REST_PAUSE && it.clusterMiniSetIndex != null }
+        val clusterSets = validSets.filter {
+            it.type == SetType.REST_PAUSE &&
+                it.clusterMiniSetIndex != null &&
+                !isWarmupSet(it) &&
+                !isStretchSet(it) &&
+                !isPartialSet(it)
+        }
         if (clusterSets.isNotEmpty()) {
             val totalReps = clusterSets.sumOf { it.reps }
             val clusterWeight = clusterSets.first().weight
@@ -98,4 +102,22 @@ object AccomplishmentEngine {
 
         return base
     }
+
+    fun hasAnyAccomplishment(acc: ExerciseAccomplishments): Boolean {
+        return acc.heaviestWeight > 0f ||
+            acc.heaviestWeightReps > 0 ||
+            acc.maxEstimatedOneRepMax > 0f ||
+            acc.maxOneRepMaxReps > 0 ||
+            acc.maxSessionVolume > 0f ||
+            acc.bestClusterReps > 0
+    }
+
+    private fun isWarmupSet(set: SetLog): Boolean =
+        set.type == SetType.WARMUP || set.isWarmup
+
+    private fun isStretchSet(set: SetLog): Boolean =
+        set.type == SetType.STRETCH || set.isLoadedStretch || (set.stretchDurationSeconds ?: 0) > 0
+
+    private fun isPartialSet(set: SetLog): Boolean =
+        set.type == SetType.PARTIAL || set.isLengthenedPartial
 }

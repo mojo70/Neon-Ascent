@@ -3,6 +3,7 @@ package com.neon.ascent.di
 import com.neon.ascent.core.data.local.dao.OperativeProfileDao
 import com.neon.ascent.core.domain.repository.AscensionRepository
 import com.neon.ascent.core.domain.repository.FullDataBackupRepository
+import com.neon.ascent.core.domain.repository.MeasurementUnitRepository
 import com.neon.ascent.core.domain.repository.SkillRepository
 import com.neon.ascent.data.local.GoalDao
 import com.neon.ascent.data.local.GoalTaskDao
@@ -12,6 +13,7 @@ import com.neon.ascent.data.repository.CharacterRepository
 import com.neon.ascent.data.repository.FullDataBackupRepositoryImpl
 import com.neon.ascent.data.repository.GoalRepository
 import com.neon.ascent.data.repository.TaskRepository
+import com.neon.ascent.data.repository.UserPreferencesRepository
 import com.neon.ascent.data.repository.UserStoryRepository
 import com.neon.ascent.feature.dashboard.MemoryPalaceManager
 import dagger.Module
@@ -57,4 +59,10 @@ object RepositoryModule {
     fun provideFullDataBackupRepository(
         impl: FullDataBackupRepositoryImpl
     ): FullDataBackupRepository = impl
+
+    @Provides
+    @Singleton
+    fun provideMeasurementUnitRepository(
+        userPreferencesRepository: UserPreferencesRepository
+    ): MeasurementUnitRepository = userPreferencesRepository
 }

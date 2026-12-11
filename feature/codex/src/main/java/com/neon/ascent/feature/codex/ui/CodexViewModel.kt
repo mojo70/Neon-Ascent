@@ -34,6 +34,7 @@ import com.neon.ascent.core.domain.workout.rules.StrengthCurveCalculator
 import com.neon.ascent.core.domain.backup.models.BackupScope
 import com.neon.ascent.core.domain.character.repository.CharacterRepository
 import com.neon.ascent.core.domain.repository.FullDataBackupRepository
+import com.neon.ascent.core.domain.repository.MeasurementUnitRepository
 import com.neon.ascent.core.domain.workout.models.MovementType
 import com.neon.ascent.core.domain.workout.models.Implement
 import com.neon.ascent.core.domain.workout.models.ProtocolDayType
@@ -153,6 +154,7 @@ data class CodexUiState(
     val availableExercises: List<Exercise> = emptyList(),
     val periodExerciseIds: Set<String> = emptySet(),
     val userProfile: UserWorkoutProfile? = null,
+    val unitSystem: UnitSystem = UnitSystem.IMPERIAL,
     val activeDirectives: List<AscensionDirective> = emptyList(),
     val showDensityBanner: Boolean = false,
     val densityNoteMessage: String? = null,
@@ -189,7 +191,10 @@ data class CodexUiState(
     val muscleMapSnapshot: MuscleMapSnapshot? = null,
     val isStrengthBoardExpanded: Boolean = true,
     val isStrengthCurvesExpanded: Boolean = true
-)
+) {
+    val isImperial: Boolean
+        get() = unitSystem == UnitSystem.IMPERIAL
+}
 
 enum class VitalsGroup(val label: String) {
     BODY("BODY"),
@@ -383,6 +388,7 @@ class CodexViewModel @Inject constructor(
     private val fullDataBackupRepository: FullDataBackupRepository,
     private val ritesRepository: RitesRepository,
     private val characterRepository: CharacterRepository,
+    measurementUnitRepository: MeasurementUnitRepository,
     private val ascensionRepository: AscensionRepository,
     private val dietRepository: DietRepository,
     private val supplementRepository: SupplementRepository,
@@ -393,6 +399,18 @@ class CodexViewModel @Inject constructor(
 
     private val _uiState = MutableStateFlow(CodexUiState())
     val uiState: StateFlow<CodexUiState> = _uiState.asStateFlow()
+
+    private val effectiveUnitSystemFlow: Flow<UnitSystem> = combine(
+        measurementUnitRepository.explicitMeasurementUnit,
+        characterRepository.getUserCharacter(),
+        workoutRepository.getUserProfile("default_user")
+    ) { explicitPrefUnit, character, profile ->
+        resolveCodexUnitSystem(
+            explicitPreferenceUnit = explicitPrefUnit,
+            characterUnits = character?.units,
+            workoutProfileUnitSystem = profile?.unitSystem
+        )
+    }.distinctUntilChanged()
 
     private val _repCapFlow = MutableStateFlow<Int?>(StrengthCurveCalculator.DEFAULT_REP_CAP)
     private var majorLiftCurvesJob: Job? = null
@@ -562,6 +580,7 @@ class CodexViewModel @Inject constructor(
                 }
             }
         }
+        ensureAccomplishmentsUpToDate()
         loadPrs()
         loadExercises()
         loadUserProfile()
@@ -570,6 +589,22 @@ class CodexViewModel @Inject constructor(
         loadLatestInsight()
         loadRecoveryScore()
         loadSerumData()
+    }
+
+    private fun ensureAccomplishmentsUpToDate() {
+        viewModelScope.launch {
+            try {
+                val version = workoutPreferencesDataStore.accomplishmentsRecomputeVersion.first()
+                if (version < WorkoutPreferencesDataStore.CURRENT_ACCOMPLISHMENTS_RECOMPUTE_VERSION) {
+                    workoutRepository.recomputeAllAccomplishments()
+                    workoutPreferencesDataStore.setAccomplishmentsRecomputeVersion(
+                        WorkoutPreferencesDataStore.CURRENT_ACCOMPLISHMENTS_RECOMPUTE_VERSION
+                    )
+                }
+            } catch (_: Throwable) {
+                // Non-fatal; existing persisted accomplishments remain intact
+            }
+        }
     }
 
     fun dismissDensityBanner() {
@@ -1435,7 +1470,7 @@ class CodexViewModel @Inject constructor(
                 val samplesFlow = bodySampleDao.getSamplesForMetricRangeFlow("WEIGHT", startDate, endDate)
                 val rollupFlow = rollupDao.getRange("WEIGHT", startDate, endDate)
 
-                combine(rollupFlow, samplesFlow) { rollups, samples ->
+                combine(rollupFlow, samplesFlow, effectiveUnitSystemFlow) { rollups, samples, unitSystem ->
                     val points = if (rollups.isNotEmpty()) {
                         rollups.map { VitalsPoint(LocalDate.parse(it.localDate), it.value) }
                     } else {
@@ -1445,12 +1480,12 @@ class CodexViewModel @Inject constructor(
                             }
                             .sortedBy { it.date }
                     }
+                    val isImp = unitSystem == UnitSystem.IMPERIAL
                     val entries = samples.map { s ->
                         val date = LocalDate.parse(s.localDate)
                         val timeInstant = Instant.ofEpochMilli(s.loggedAt)
                         val timeStr = timeInstant.atZone(zone).toLocalTime().format(
                             DateTimeFormatter.ofPattern("h:mm a"))
-                        val isImp = _uiState.value.userProfile?.unitSystem == UnitSystem.IMPERIAL
                         val disp = if (isImp) {
                             String.format(Locale.US, "%.1f lbs", s.value * 2.20462262)
                         } else {
@@ -1521,6 +1556,11 @@ class CodexViewModel @Inject constructor(
         viewModelScope.launch {
             workoutRepository.getUserProfile("default_user").collect { profile ->
                 _uiState.update { it.copy(userProfile = profile) }
+            }
+        }
+        viewModelScope.launch {
+            effectiveUnitSystemFlow.collect { unitSystem ->
+                _uiState.update { it.copy(unitSystem = unitSystem) }
             }
         }
     }
@@ -1834,16 +1874,33 @@ class CodexViewModel @Inject constructor(
                             (nextTierWeightLbs - bwLbs).coerceAtLeast(0f)
                         } else null
 
-                        val dateStr = bestAcc.maxOneRepMaxDate?.atZone(ZoneId.systemDefault())?.toLocalDate()?.toString()
-                            ?: bestAcc.heaviestWeightDate?.atZone(ZoneId.systemDefault())?.toLocalDate()?.toString()
-                            ?: ""
-                        val weightLabel = if (isBwEx) {
-                            if (bestAcc.heaviestWeight <= 0f) "BW (+${bwLbs.toInt()} lbs BW)" else "+${bestAcc.heaviestWeight.toInt()} lbs (+${bwLbs.toInt()} lbs BW)"
+                        val useMax1RmSet = if (bestAcc.maxOneRepMaxReps > 0) {
+                            val e1rmFromBestSet = com.neon.ascent.core.domain.workout.rules.AccomplishmentEngine.calculateEstimatedOneRepMax(
+                                if (isBwEx) bwLbs + bestAcc.maxOneRepMaxWeight else bestAcc.maxOneRepMaxWeight,
+                                bestAcc.maxOneRepMaxReps
+                            )
+                            val e1rmFromHeaviest = if (bestAcc.heaviestWeightReps > 0) {
+                                com.neon.ascent.core.domain.workout.rules.AccomplishmentEngine.calculateEstimatedOneRepMax(
+                                    if (isBwEx) bwLbs + bestAcc.heaviestWeight else bestAcc.heaviestWeight,
+                                    bestAcc.heaviestWeightReps
+                                )
+                            } else 0f
+                            e1rmFromBestSet >= e1rmFromHeaviest
                         } else {
-                            if (bestAcc.heaviestWeight <= 0f) "BW" else "${bestAcc.heaviestWeight.toInt()} lbs"
+                            false
                         }
-                        val repsCount = if (bestAcc.heaviestWeightReps > 0) bestAcc.heaviestWeightReps else bestAcc.maxOneRepMaxReps
-                        val summary = "Estimated from $repsCount @ $weightLabel on $dateStr"
+                        val summaryWeight = if (useMax1RmSet) bestAcc.maxOneRepMaxWeight else bestAcc.heaviestWeight
+                        val summaryReps = if (useMax1RmSet) bestAcc.maxOneRepMaxReps else bestAcc.heaviestWeightReps
+                        val summaryDate = (if (useMax1RmSet) bestAcc.maxOneRepMaxDate else bestAcc.heaviestWeightDate)
+                            ?: bestAcc.maxOneRepMaxDate
+                            ?: bestAcc.heaviestWeightDate
+                        val dateStr = summaryDate?.atZone(ZoneId.systemDefault())?.toLocalDate()?.toString() ?: ""
+                        val weightLabel = if (isBwEx) {
+                            if (summaryWeight <= 0f) "BW (+${bwLbs.toInt()} lbs BW)" else "+${summaryWeight.toInt()} lbs (+${bwLbs.toInt()} lbs BW)"
+                        } else {
+                            if (summaryWeight <= 0f) "BW" else "${summaryWeight.toInt()} lbs"
+                        }
+                        val summary = "Estimated from $summaryReps @ $weightLabel on $dateStr"
 
                         StrengthPillarRow(
                             pillarKey = pillarKey,
@@ -2322,3 +2379,24 @@ class CodexViewModel @Inject constructor(
         return start to end
     }
 }
+
+internal fun parseUnitSystem(raw: String?): UnitSystem? {
+    val normalized = raw?.trim()?.uppercase(Locale.US) ?: return null
+    return when (normalized) {
+        "IMPERIAL", "LBS", "LB" -> UnitSystem.IMPERIAL
+        "METRIC", "KG", "KGS" -> UnitSystem.METRIC
+        else -> null
+    }
+}
+
+internal fun resolveCodexUnitSystem(
+    explicitPreferenceUnit: String?,
+    characterUnits: String?,
+    workoutProfileUnitSystem: UnitSystem?
+): UnitSystem {
+    return parseUnitSystem(explicitPreferenceUnit)
+        ?: parseUnitSystem(characterUnits)
+        ?: workoutProfileUnitSystem
+        ?: UnitSystem.IMPERIAL
+}
+

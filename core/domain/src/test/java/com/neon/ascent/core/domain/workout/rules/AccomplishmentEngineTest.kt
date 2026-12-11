@@ -127,4 +127,86 @@ class AccomplishmentEngineTest {
         // Expected session volume = 5 reps * 330 lbs = 1650 lbs (excluding 45s * 330 lbs stretch hold)
         assertEquals(1650f, accomplishments.maxSessionVolume, 0.01f)
     }
+
+    @Test
+    fun `evaluateAccomplishments excludes legacy stretchDurationSeconds and isWarmup flags`() {
+        val completedSets = listOf(
+            SetLog(
+                id = "set_warmup",
+                workoutLogId = "log_1",
+                reps = 12,
+                weight = 135f,
+                isCompleted = true,
+                type = SetType.NORMAL,
+                isWarmup = true
+            ),
+            SetLog(
+                id = "set_work",
+                workoutLogId = "log_1",
+                reps = 5,
+                weight = 330f,
+                isCompleted = true,
+                type = SetType.NORMAL
+            ),
+            SetLog(
+                id = "set_legacy_stretch",
+                workoutLogId = "log_1",
+                reps = 45,
+                weight = 330f,
+                isCompleted = true,
+                type = SetType.NORMAL,
+                isLoadedStretch = false,
+                stretchDurationSeconds = 45
+            )
+        )
+
+        val accomplishments = AccomplishmentEngine.evaluateAccomplishments(
+            exerciseId = "rdl_barbell",
+            currentAccomplishments = null,
+            completedSets = completedSets,
+            sessionDate = Instant.now()
+        )
+
+        assertEquals(385f, accomplishments.maxEstimatedOneRepMax, 0.01f)
+        assertEquals(1650f, accomplishments.maxSessionVolume, 0.01f)
+    }
+
+    @Test
+    fun `hasAnyAccomplishment preserves bodyweight-only working sets and rejects empty records`() {
+        val bwAcc = AccomplishmentEngine.evaluateAccomplishments(
+            exerciseId = "pullup_bodyweight",
+            currentAccomplishments = null,
+            completedSets = listOf(
+                SetLog(
+                    id = "bw_1",
+                    workoutLogId = "log_1",
+                    reps = 10,
+                    weight = 0f,
+                    isCompleted = true,
+                    type = SetType.NORMAL
+                )
+            ),
+            sessionDate = Instant.now()
+        )
+        org.junit.Assert.assertTrue(AccomplishmentEngine.hasAnyAccomplishment(bwAcc))
+
+        val stretchOnlyAcc = AccomplishmentEngine.evaluateAccomplishments(
+            exerciseId = "rdl_barbell",
+            currentAccomplishments = null,
+            completedSets = listOf(
+                SetLog(
+                    id = "s_1",
+                    workoutLogId = "log_1",
+                    reps = 45,
+                    weight = 330f,
+                    isCompleted = true,
+                    type = SetType.STRETCH,
+                    isLoadedStretch = true,
+                    stretchDurationSeconds = 45
+                )
+            ),
+            sessionDate = Instant.now()
+        )
+        org.junit.Assert.assertFalse(AccomplishmentEngine.hasAnyAccomplishment(stretchOnlyAcc))
+    }
 }

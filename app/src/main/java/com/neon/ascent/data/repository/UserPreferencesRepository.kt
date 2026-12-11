@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.*
 import androidx.datastore.preferences.preferencesDataStore
+import com.neon.ascent.core.domain.repository.MeasurementUnitRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -17,7 +18,7 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(na
 @Singleton
 open class UserPreferencesRepository @Inject constructor(
     @ApplicationContext private val context: Context
-) {
+) : MeasurementUnitRepository {
     private object PreferencesKeys {
         val MEASUREMENT_UNIT = stringPreferencesKey("measurement_unit")
         val THEME_MODE = stringPreferencesKey("theme_mode")
@@ -67,7 +68,19 @@ open class UserPreferencesRepository @Inject constructor(
             preferences[PreferencesKeys.THEME_MODE] ?: "CYBER"
         }
 
-    open val measurementUnit: Flow<String> = context.dataStore.data
+    override val explicitMeasurementUnit: Flow<String?> = context.dataStore.data
+        .catch { exception ->
+            if (exception is IOException) {
+                emit(emptyPreferences())
+            } else {
+                throw exception
+            }
+        }
+        .map { preferences ->
+            preferences[PreferencesKeys.MEASUREMENT_UNIT]
+        }
+
+    override val measurementUnit: Flow<String> = context.dataStore.data
         .catch { exception ->
             if (exception is IOException) {
                 emit(emptyPreferences())

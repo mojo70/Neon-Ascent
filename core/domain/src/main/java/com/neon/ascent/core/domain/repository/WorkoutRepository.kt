@@ -65,6 +65,7 @@ interface WorkoutRepository {
     fun getAccomplishments(exerciseId: String): Flow<ExerciseAccomplishments?>
     fun getAllAccomplishments(): Flow<List<ExerciseAccomplishments>>
     suspend fun saveAccomplishments(accomplishments: ExerciseAccomplishments)
+    suspend fun recomputeAllAccomplishments()
 
     suspend fun deleteWorkoutLog(workoutLogId: String)
     suspend fun updateWorkoutLogOrder(workoutLogId: String, newOrder: Int)

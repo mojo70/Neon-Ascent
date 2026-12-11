@@ -4,11 +4,14 @@ import android.app.Application
 import android.util.Log
 import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
+import com.neon.ascent.core.data.datastore.WorkoutPreferencesDataStore
 import com.neon.ascent.core.domain.ai.AiCore
+import com.neon.ascent.core.domain.repository.WorkoutRepository
 import com.neon.ascent.data.chronicle.ChronicleImportUseCase
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import net.sqlcipher.database.SQLiteDatabase
 import javax.inject.Inject
@@ -25,6 +28,12 @@ class NeonAscentApplication : Application(), Configuration.Provider {
     @Inject
     lateinit var chronicleImportUseCase: ChronicleImportUseCase
 
+    @Inject
+    lateinit var workoutRepository: WorkoutRepository
+
+    @Inject
+    lateinit var workoutPreferencesDataStore: WorkoutPreferencesDataStore
+
     override fun onCreate() {
         super.onCreate()
         try {
@@ -33,8 +42,19 @@ class NeonAscentApplication : Application(), Configuration.Provider {
             Log.e("NeonAscentApplication", "Failed to load SQLCipher libs", e)
         }
         
-        // Background tasks: Warmup AI core & run Chronicle import
+        // Background tasks: Recompute accomplishments if needed, warmup AI core & run Chronicle import
         CoroutineScope(Dispatchers.IO).launch {
+            try {
+                val version = workoutPreferencesDataStore.accomplishmentsRecomputeVersion.first()
+                if (version < WorkoutPreferencesDataStore.CURRENT_ACCOMPLISHMENTS_RECOMPUTE_VERSION) {
+                    workoutRepository.recomputeAllAccomplishments()
+                    workoutPreferencesDataStore.setAccomplishmentsRecomputeVersion(
+                        WorkoutPreferencesDataStore.CURRENT_ACCOMPLISHMENTS_RECOMPUTE_VERSION
+                    )
+                }
+            } catch (e: Throwable) {
+                Log.e("NeonAscentApplication", "Failed to recompute accomplishments", e)
+            }
             try {
                 aiCore.warmup()
             } catch (e: Throwable) {

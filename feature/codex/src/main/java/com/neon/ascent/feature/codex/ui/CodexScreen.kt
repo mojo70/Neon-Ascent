@@ -51,7 +51,6 @@ import com.neon.ascent.core.domain.codex.models.BiomarkerKeys
 import com.neon.ascent.core.domain.codex.models.BiomarkerSample
 import com.neon.ascent.core.domain.codex.models.BiomarkerStatus
 import com.neon.ascent.core.domain.workout.models.SessionSource
-import com.neon.ascent.core.domain.workout.models.UnitSystem
 import com.neon.ascent.feature.codex.ui.importer.HeavyImportSheet
 import com.neon.ascent.feature.codex.ui.importer.HeavyImportViewModel
 import com.neon.ascent.feature.codex.ui.importer.HeavySourcePill
@@ -460,7 +459,7 @@ fun OpsLogWing(
         LoadingWing("SCANNING_OPS_LOG")
         return
     }
-    val isImperial = uiState.userProfile?.unitSystem != UnitSystem.METRIC
+    val isImperial = uiState.isImperial
 
     Column(modifier = Modifier.fillMaxSize()) {
         OpsLogSubPanelSwitcher(
@@ -775,7 +774,7 @@ fun VitalsWing(
     }
     var showRecordDialog by remember { mutableStateOf(false) }
     var selectedEditingBpEntry by remember { mutableStateOf<BodyEntryItem?>(null) }
-    val isImperial = uiState.userProfile?.unitSystem == UnitSystem.IMPERIAL
+    val isImperial = uiState.isImperial
     val isCyber = LocalNeonTheme.current.mode == VisualMode.CYBER
 
     Column(
@@ -3819,7 +3818,7 @@ fun ExerciseDossierPane(
     onToggleRepCap: () -> Unit = {}
 ) {
     val dossier = uiState.dossier
-    val isImperial = uiState.userProfile?.unitSystem != UnitSystem.METRIC
+    val isImperial = uiState.isImperial
     Scaffold(
         topBar = {
             CenterAlignedTopAppBar(
