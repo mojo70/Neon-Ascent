@@ -1020,6 +1020,8 @@ class FullDataBackupRepositoryImpl @Inject constructor(
             codexPeriod = healthPreferencesDataStore.codexPeriod.first(),
             codexWing = healthPreferencesDataStore.codexWing.first(),
             codexLastExerciseId = healthPreferencesDataStore.codexLastExerciseId.firstOrNull(),
+            codexStrengthBoardExpanded = healthPreferencesDataStore.codexStrengthBoardExpanded.first(),
+            codexStrengthCurvesExpanded = healthPreferencesDataStore.codexStrengthCurvesExpanded.first(),
             targetWakeWd = briefPreferencesDataStore.targetWakeWd.firstOrNull(),
             targetWakeWe = briefPreferencesDataStore.targetWakeWe.firstOrNull(),
             pulsePmMode = briefPreferencesDataStore.pulsePmMode.first(),
@@ -1140,7 +1142,7 @@ class FullDataBackupRepositoryImpl @Inject constructor(
         }
 
         val payload = NeonAscentBackupPayload(
-            version = 14,
+            version = 15,
             exportedAt = now,
             appVersion = "1.0",
             workoutPayload = workoutSection,
@@ -1167,7 +1169,7 @@ class FullDataBackupRepositoryImpl @Inject constructor(
 
         healthPreferencesDataStore.updateLastSyncTime()
         userPreferencesRepository.setLastBackupTimestamp(System.currentTimeMillis())
-        userPreferencesRepository.setLastBackupVersion(14)
+        userPreferencesRepository.setLastBackupVersion(15)
 
         return gson.toJson(payload)
     }
@@ -2306,10 +2308,27 @@ class FullDataBackupRepositoryImpl @Inject constructor(
                         com.neon.ascent.core.domain.workout.models.CyberCrappRotationMode.valueOf(prefs.cyberCrappRotationMode)
                     )
                 }
-                prefs.preferNativeOverHeavy?.let { workoutPreferencesDataStore.setPreferNativeOverHeavy(it) }
+                val restoredPreferNative = prefs.preferNativeOverHeavy
+                if (restoredPreferNative != null) {
+                    workoutPreferencesDataStore.setPreferNativeOverHeavy(restoredPreferNative)
+                } else if (mode == RestoreMode.REPLACE) {
+                    workoutPreferencesDataStore.setPreferNativeOverHeavy(true)
+                }
                 healthPreferencesDataStore.setCodexPeriod(prefs.codexPeriod)
                 healthPreferencesDataStore.setCodexWing(prefs.codexWing)
                 healthPreferencesDataStore.setCodexLastExerciseId(prefs.codexLastExerciseId)
+                val restoredStrengthBoardExpanded = prefs.codexStrengthBoardExpanded
+                if (restoredStrengthBoardExpanded != null) {
+                    healthPreferencesDataStore.setCodexStrengthBoardExpanded(restoredStrengthBoardExpanded)
+                } else if (mode == RestoreMode.REPLACE) {
+                    healthPreferencesDataStore.setCodexStrengthBoardExpanded(true)
+                }
+                val restoredStrengthCurvesExpanded = prefs.codexStrengthCurvesExpanded
+                if (restoredStrengthCurvesExpanded != null) {
+                    healthPreferencesDataStore.setCodexStrengthCurvesExpanded(restoredStrengthCurvesExpanded)
+                } else if (mode == RestoreMode.REPLACE) {
+                    healthPreferencesDataStore.setCodexStrengthCurvesExpanded(true)
+                }
 
                 prefs.targetWakeWd?.let { briefPreferencesDataStore.setTargetWakeWd(it) }
                 prefs.targetWakeWe?.let { briefPreferencesDataStore.setTargetWakeWe(it) }

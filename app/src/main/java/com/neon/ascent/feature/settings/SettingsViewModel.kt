@@ -171,6 +171,15 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    val preferNativeOverHeavy: StateFlow<Boolean> = workoutPreferencesDataStore.preferNativeOverHeavy
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
+    fun setPreferNativeOverHeavy(enabled: Boolean) {
+        viewModelScope.launch {
+            workoutPreferencesDataStore.setPreferNativeOverHeavy(enabled)
+        }
+    }
+
     private val gson = Gson()
 
     private val _pendingRestorePreview = MutableStateFlow<BackupPreview?>(null)

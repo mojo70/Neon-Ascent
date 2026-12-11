@@ -140,7 +140,9 @@ fun CodexScreen(
             uiState = uiState,
             onBack = { viewModel.selectExercise(null) },
             onSetTargetWeight = { viewModel.setDossierTargetWeight(it) },
-            onTogglePreferNativeOverHeavy = { viewModel.togglePreferNativeOverHeavy() }
+            onTogglePreferNativeOverHeavy = { viewModel.togglePreferNativeOverHeavy() },
+            onPeriodSelected = { viewModel.selectPeriod(it) },
+            onToggleRepCap = { viewModel.toggleStrengthCurveRepCap() }
         )
     } else if (uiState.selectedMarkerKey != null) {
         MarkerDossierPane(
@@ -211,6 +213,24 @@ fun CodexScreen(
                             DropdownMenuItem(
                                 text = {
                                     Text(
+                                        if (uiState.preferNativeOverHeavy) {
+                                            "PREFER_NATIVE_SESSIONS: ON"
+                                        } else {
+                                            "PREFER_NATIVE_SESSIONS: OFF"
+                                        },
+                                        color = LocalNeonTheme.current.ink,
+                                        fontSize = 12.sp,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                },
+                                onClick = {
+                                    viewModel.togglePreferNativeOverHeavy()
+                                    showMenu = false
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
                                         "EXPORT_LOGS (.JSON)",
                                         color = LocalNeonTheme.current.ink,
                                         fontSize = 12.sp,
@@ -259,10 +279,14 @@ fun CodexScreen(
                             uiState = uiState,
                             isLoading = uiState.isLoading,
                             onPeriodSelected = { viewModel.selectPeriod(it) },
+                            onSubPanelSelected = { viewModel.selectOpsLogSubPanel(it) },
+                            onTogglePreferNativeOverHeavy = { viewModel.togglePreferNativeOverHeavy() },
                             onExerciseSelected = { viewModel.selectExercise(it) },
                             onQueryChanged = { viewModel.updateSearchQuery(it) },
                             onSelectSession = { viewModel.selectSession(it) },
                             onToggleStrengthProgressPercentage = { viewModel.toggleStrengthProgressPercentage() },
+                            onToggleStrengthBoardExpanded = { viewModel.toggleStrengthBoardExpanded() },
+                            onToggleStrengthCurvesExpanded = { viewModel.toggleStrengthCurvesExpanded() },
                             onImportHeavyCsv = { heavyImportViewModel.openImportSheet() }
                         )
                         CodexWing.VITALS -> VitalsWing(
@@ -422,22 +446,49 @@ fun OpsLogWing(
     uiState: CodexUiState,
     isLoading: Boolean = false,
     onPeriodSelected: (CodexPeriod) -> Unit,
+    onSubPanelSelected: (CodexOpsLogSubPanel) -> Unit = {},
+    onTogglePreferNativeOverHeavy: () -> Unit = {},
     onExerciseSelected: (String) -> Unit,
     onQueryChanged: (String) -> Unit,
     onSelectSession: (String) -> Unit = {},
     onToggleStrengthProgressPercentage: () -> Unit = {},
+    onToggleStrengthBoardExpanded: () -> Unit = {},
+    onToggleStrengthCurvesExpanded: () -> Unit = {},
     onImportHeavyCsv: () -> Unit = {}
 ) {
     if (isLoading) {
         LoadingWing("SCANNING_OPS_LOG")
         return
     }
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp)
-    ) {
+    val isImperial = uiState.userProfile?.unitSystem != UnitSystem.METRIC
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        OpsLogSubPanelSwitcher(
+            selectedSubPanel = uiState.activeOpsLogSubPanel,
+            onSubPanelSelected = onSubPanelSelected,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+        )
+
+        if (uiState.activeOpsLogSubPanel == CodexOpsLogSubPanel.MUSCLE_MAP) {
+            MuscleMapPanel(
+                snapshot = uiState.muscleMapSnapshot,
+                selectedPeriod = period,
+                preferNativeOverHeavy = uiState.preferNativeOverHeavy,
+                isImperial = isImperial,
+                onPeriodSelected = onPeriodSelected,
+                onTogglePreferNativeOverHeavy = onTogglePreferNativeOverHeavy,
+                modifier = Modifier.weight(1f)
+            )
+            return
+        }
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+        ) {
         // Period Chips
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -498,14 +549,47 @@ fun OpsLogWing(
 
         Spacer(modifier = Modifier.height(24.dp))
 
-        val isImperial = uiState.userProfile?.unitSystem == UnitSystem.IMPERIAL
-        // Strength Board
-        SectionHeader("STRENGTH_BOARD")
-        StrengthBoardCard(
-            boardState = uiState.strengthBoard,
-            isImperial = isImperial,
-            onToggleProgressPercentage = onToggleStrengthProgressPercentage
+        // Strength Board (collapsible, persists last state)
+        CollapsibleSectionHeader(
+            text = "STRENGTH_BOARD",
+            expanded = uiState.isStrengthBoardExpanded,
+            summary = if (!uiState.isStrengthBoardExpanded && uiState.strengthBoard.rows.isNotEmpty()) {
+                "${uiState.strengthBoard.rows.size} PILLARS"
+            } else {
+                null
+            },
+            onToggle = onToggleStrengthBoardExpanded
         )
+        AnimatedVisibility(visible = uiState.isStrengthBoardExpanded) {
+            StrengthBoardCard(
+                boardState = uiState.strengthBoard,
+                isImperial = isImperial,
+                onToggleProgressPercentage = onToggleStrengthProgressPercentage
+            )
+        }
+
+        Spacer(modifier = Modifier.height(24.dp))
+
+        // Major Lift Strength Curves (collapsible, persists last state)
+        CollapsibleSectionHeader(
+            text = "STRENGTH_CURVES",
+            expanded = uiState.isStrengthCurvesExpanded,
+            summary = if (!uiState.isStrengthCurvesExpanded) {
+                "${uiState.majorLiftStrengthCurves.size} LIFTS"
+            } else {
+                null
+            },
+            onToggle = onToggleStrengthCurvesExpanded
+        )
+        AnimatedVisibility(visible = uiState.isStrengthCurvesExpanded) {
+            MajorLiftSparklinesCard(
+                curves = uiState.majorLiftStrengthCurves,
+                repCap = uiState.strengthCurveRepCap,
+                preferNativeOverHeavy = uiState.preferNativeOverHeavy,
+                isImperial = isImperial,
+                onSelectExercise = onExerciseSelected
+            )
+        }
 
         Spacer(modifier = Modifier.height(24.dp))
 
@@ -663,6 +747,7 @@ fun OpsLogWing(
         }
         
         Spacer(modifier = Modifier.height(80.dp))
+        }
     }
 }
 
@@ -3729,9 +3814,12 @@ fun ExerciseDossierPane(
     uiState: CodexUiState,
     onBack: () -> Unit,
     onSetTargetWeight: (Float) -> Unit = {},
-    onTogglePreferNativeOverHeavy: () -> Unit = {}
+    onTogglePreferNativeOverHeavy: () -> Unit = {},
+    onPeriodSelected: (CodexPeriod) -> Unit = {},
+    onToggleRepCap: () -> Unit = {}
 ) {
     val dossier = uiState.dossier
+    val isImperial = uiState.userProfile?.unitSystem != UnitSystem.METRIC
     Scaffold(
         topBar = {
             CenterAlignedTopAppBar(
@@ -3763,6 +3851,20 @@ fun ExerciseDossierPane(
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp)
         ) {
+            // Estimated 1RM Strength Curve (native-preferred, soft-deload shaded, dual visual mode)
+            ExerciseE1rmCurveCard(
+                series = dossier.e1rmSeries,
+                selectedPeriod = uiState.selectedPeriod,
+                preferNativeOverHeavy = uiState.preferNativeOverHeavy,
+                repCap = uiState.strengthCurveRepCap,
+                isImperial = isImperial,
+                onPeriodSelected = onPeriodSelected,
+                onTogglePreferNativeOverHeavy = onTogglePreferNativeOverHeavy,
+                onToggleRepCap = onToggleRepCap
+            )
+
+            Spacer(modifier = Modifier.height(16.dp))
+
             // Progression Velocity & Target Date Cards Row
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -3873,44 +3975,7 @@ fun ExerciseDossierPane(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            val curveTheme = LocalNeonTheme.current
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                SectionHeader("PROGRESSION_STEP_FUNCTION")
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(
-                            if (uiState.preferNativeOverHeavy) {
-                                curveTheme.accent.copy(alpha = 0.14f)
-                            } else {
-                                curveTheme.surfaceRaised
-                            }
-                        )
-                        .border(
-                            1.dp,
-                            if (uiState.preferNativeOverHeavy) {
-                                curveTheme.accent.copy(alpha = 0.6f)
-                            } else {
-                                curveTheme.hairline
-                            },
-                            RoundedCornerShape(4.dp)
-                        )
-                        .clickable(onClick = onTogglePreferNativeOverHeavy)
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                ) {
-                    Text(
-                        text = if (uiState.preferNativeOverHeavy) "PREFER NATIVE: ON" else "PREFER NATIVE: OFF",
-                        color = if (uiState.preferNativeOverHeavy) curveTheme.accent else curveTheme.inkMuted,
-                        fontSize = 9.sp,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
+            SectionHeader("PROGRESSION_STEP_FUNCTION")
             DossierChart(dossier)
 
             Spacer(modifier = Modifier.height(24.dp))
@@ -4062,6 +4127,54 @@ fun SectionHeader(text: String) {
         fontFamily = FontFamily.Monospace,
         modifier = Modifier.padding(bottom = 12.dp)
     )
+}
+
+@Composable
+fun CollapsibleSectionHeader(
+    text: String,
+    expanded: Boolean,
+    summary: String? = null,
+    onToggle: () -> Unit
+) {
+    val theme = LocalNeonTheme.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(4.dp))
+            .clickable(onClick = onToggle)
+            .padding(top = 2.dp, bottom = 10.dp)
+            .semantics { contentDescription = "TOGGLE_$text" },
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = text,
+                color = theme.inkMuted,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.sp,
+                fontFamily = FontFamily.Monospace
+            )
+            if (summary != null) {
+                Text(
+                    text = summary,
+                    color = theme.inkMuted.copy(alpha = 0.75f),
+                    fontSize = 9.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
+        }
+        Icon(
+            imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+            contentDescription = if (expanded) "COLLAPSE_$text" else "EXPAND_$text",
+            tint = theme.inkMuted,
+            modifier = Modifier.size(18.dp)
+        )
+    }
 }
 
 @Composable

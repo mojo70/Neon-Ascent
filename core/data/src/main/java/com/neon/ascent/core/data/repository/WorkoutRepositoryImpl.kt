@@ -3083,6 +3083,119 @@ class WorkoutRepositoryImpl @Inject constructor(
             }
         }
 
+    override fun getCompletedWorkingSetsBetween(
+        from: java.time.Instant,
+        to: java.time.Instant
+    ): Flow<List<CompletedWorkingSet>> {
+        val rowsFlow = if (from == java.time.Instant.EPOCH || from.toEpochMilli() == 0L) {
+            workoutDao.getAllCompletedWorkingSetsUpTo(to)
+        } else {
+            workoutDao.getCompletedWorkingSetsBetween(from, to)
+        }
+        return rowsFlow.map { rows -> rows.map { it.toDomain() } }
+    }
+
+    override fun getStrengthCurveForExercise(
+        exerciseId: String,
+        from: java.time.Instant,
+        to: java.time.Instant,
+        preferNativeOverHeavy: Boolean,
+        repCap: Int?,
+        stallSessionWindow: Int
+    ): Flow<StrengthCurveSeries> {
+        val rowsFlow = if (from == java.time.Instant.EPOCH || from.toEpochMilli() == 0L) {
+            workoutDao.getAllCompletedWorkingSetsForExerciseUpTo(exerciseId, to)
+        } else {
+            workoutDao.getCompletedWorkingSetsForExerciseBetween(exerciseId, from, to)
+        }
+        return combine(
+            rowsFlow,
+            workoutDao.getExerciseDefinitions()
+        ) { rows, exerciseEntities ->
+            val exercise = exerciseEntities.find { it.id == exerciseId }?.toDomain()
+            com.neon.ascent.core.domain.workout.rules.StrengthCurveCalculator.buildSeriesForExercise(
+                exerciseId = exerciseId,
+                exerciseName = exercise?.name ?: exerciseId,
+                familyId = exercise?.familyId ?: "",
+                sets = rows.map { it.toDomain() },
+                preferNativeOverHeavy = preferNativeOverHeavy,
+                repCap = repCap,
+                stallSessionWindow = stallSessionWindow
+            )
+        }
+    }
+
+    override fun getStrengthCurvesForExercises(
+        exerciseIds: List<String>,
+        from: java.time.Instant,
+        to: java.time.Instant,
+        preferNativeOverHeavy: Boolean,
+        repCap: Int?,
+        stallSessionWindow: Int
+    ): Flow<List<StrengthCurveSeries>> =
+        combine(
+            getCompletedWorkingSetsBetween(from, to),
+            getExerciseDefinitions()
+        ) { sets, exercises ->
+            com.neon.ascent.core.domain.workout.rules.StrengthCurveCalculator.buildSeriesForExercises(
+                exerciseIds = exerciseIds,
+                exercisesById = exercises.associateBy { it.id },
+                sets = sets,
+                preferNativeOverHeavy = preferNativeOverHeavy,
+                repCap = repCap,
+                stallSessionWindow = stallSessionWindow
+            )
+        }
+
+    override fun getMajorLiftStrengthCurves(
+        from: java.time.Instant,
+        to: java.time.Instant,
+        preferNativeOverHeavy: Boolean,
+        repCap: Int?,
+        stallSessionWindow: Int
+    ): Flow<List<StrengthCurveSeries>> =
+        combine(
+            getCompletedWorkingSetsBetween(from, to),
+            getExerciseDefinitions()
+        ) { sets, exercises ->
+            com.neon.ascent.core.domain.workout.rules.StrengthCurveCalculator.buildMajorLiftSeries(
+                exercises = exercises,
+                sets = sets,
+                preferNativeOverHeavy = preferNativeOverHeavy,
+                repCap = repCap,
+                stallSessionWindow = stallSessionWindow
+            )
+        }
+
+    override fun getMuscleMapSnapshot(
+        from: java.time.Instant,
+        to: java.time.Instant,
+        preferNativeOverHeavy: Boolean
+    ): Flow<MuscleMapSnapshot> {
+        val currentSetsFlow = getCompletedWorkingSetsBetween(from, to)
+        val isUnboundedAll = from == java.time.Instant.EPOCH || from.toEpochMilli() == 0L
+        val baselineSetsFlow = if (isUnboundedAll || !to.isAfter(from)) {
+            kotlinx.coroutines.flow.flowOf(emptyList())
+        } else {
+            val periodDuration = java.time.Duration.between(from, to)
+            val baselineFrom = from.minus(periodDuration)
+            val baselineTo = from.minusMillis(1L)
+            getCompletedWorkingSetsBetween(baselineFrom, baselineTo)
+        }
+        return combine(
+            currentSetsFlow,
+            baselineSetsFlow,
+            getExerciseDefinitions()
+        ) { currentSets, baselineSets, exercises ->
+            com.neon.ascent.core.domain.workout.rules.MuscleMapCalculator.computeSnapshot(
+                currentSets = currentSets,
+                baselineSets = baselineSets,
+                exercisesById = exercises.associateBy { it.id },
+                preferNativeOverHeavy = preferNativeOverHeavy
+            )
+        }
+    }
+
     override fun getLatestSetsForExercise(exerciseId: String, excludedSessionId: String): Flow<List<SetLog>> =
         workoutDao.getLatestLogForExercise(exerciseId, excludedSessionId).map { logWithSets -> 
             logWithSets?.sets

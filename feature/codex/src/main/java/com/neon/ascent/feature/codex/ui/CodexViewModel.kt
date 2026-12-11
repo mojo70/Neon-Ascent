@@ -24,10 +24,13 @@ import com.neon.ascent.core.domain.workout.models.SessionSource
 import com.neon.ascent.core.domain.workout.models.SetType
 import com.neon.ascent.core.domain.workout.models.UserWorkoutProfile
 import com.neon.ascent.core.domain.workout.models.WorkoutLog
+import com.neon.ascent.core.domain.workout.models.MuscleMapSnapshot
 import com.neon.ascent.core.domain.workout.models.SetLog
+import com.neon.ascent.core.domain.workout.models.StrengthCurveSeries
 import com.neon.ascent.core.domain.workout.importer.StrengthCurveSourceFilter
 import com.neon.ascent.core.domain.workout.rules.CyberCrappRules
 import com.neon.ascent.core.domain.workout.rules.ProgressionCalculator
+import com.neon.ascent.core.domain.workout.rules.StrengthCurveCalculator
 import com.neon.ascent.core.domain.backup.models.BackupScope
 import com.neon.ascent.core.domain.character.repository.CharacterRepository
 import com.neon.ascent.core.domain.repository.FullDataBackupRepository
@@ -72,6 +75,11 @@ enum class CodexWing {
     OPS_LOG, VITALS, STACK, CHRONICLE
 }
 
+enum class CodexOpsLogSubPanel(val label: String) {
+    OVERVIEW("ARCHIVE"),
+    MUSCLE_MAP("MUSCLE_MAP")
+}
+
 enum class CodexStackSubPanel(val label: String) {
     SERUM("SERUM"),
     DIET("DIET"),
@@ -89,6 +97,7 @@ enum class CodexPeriod(val label: String, val days: Int?) {
 
 data class CodexUiState(
     val activeWing: CodexWing = CodexWing.OPS_LOG,
+    val activeOpsLogSubPanel: CodexOpsLogSubPanel = CodexOpsLogSubPanel.OVERVIEW,
     val activeStackSubPanel: CodexStackSubPanel = CodexStackSubPanel.SERUM,
     val selectedPeriod: CodexPeriod = CodexPeriod.THIRTY_DAYS,
     val sessionCount: Int = 0,
@@ -174,7 +183,12 @@ data class CodexUiState(
     val labsFocus: LabsFocus = LabsFocus(),
 
     // Strength curve source priority when both NATIVE and HEAVY exist on the same day
-    val preferNativeOverHeavy: Boolean = true
+    val preferNativeOverHeavy: Boolean = true,
+    val strengthCurveRepCap: Int? = StrengthCurveCalculator.DEFAULT_REP_CAP,
+    val majorLiftStrengthCurves: List<StrengthCurveSeries> = emptyList(),
+    val muscleMapSnapshot: MuscleMapSnapshot? = null,
+    val isStrengthBoardExpanded: Boolean = true,
+    val isStrengthCurvesExpanded: Boolean = true
 )
 
 enum class VitalsGroup(val label: String) {
@@ -324,7 +338,8 @@ data class ExerciseDossier(
     val weeklyVelocityLbs: Float = 0f,
     val targetWeightLbs: Float = 0f,
     val predictedTargetDate: LocalDate? = null,
-    val predictionConfidenceText: String? = null
+    val predictionConfidenceText: String? = null,
+    val e1rmSeries: StrengthCurveSeries? = null
 )
 
 data class DossierSession(
@@ -379,6 +394,11 @@ class CodexViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(CodexUiState())
     val uiState: StateFlow<CodexUiState> = _uiState.asStateFlow()
 
+    private val _repCapFlow = MutableStateFlow<Int?>(StrengthCurveCalculator.DEFAULT_REP_CAP)
+    private var majorLiftCurvesJob: Job? = null
+    private var muscleMapJob: Job? = null
+    private var dossierJob: Job? = null
+
     private val _exportJsonEvent = MutableSharedFlow<String>(
         replay = 1,
         extraBufferCapacity = 1,
@@ -390,6 +410,22 @@ class CodexViewModel @Inject constructor(
         viewModelScope.launch {
             workoutPreferencesDataStore.preferNativeOverHeavy.collect { preferNative ->
                 _uiState.update { it.copy(preferNativeOverHeavy = preferNative) }
+            }
+        }
+
+        viewModelScope.launch {
+            combine(
+                dataStore.codexStrengthBoardExpanded,
+                dataStore.codexStrengthCurvesExpanded
+            ) { boardExpanded, curvesExpanded ->
+                boardExpanded to curvesExpanded
+            }.collect { (boardExpanded, curvesExpanded) ->
+                _uiState.update {
+                    it.copy(
+                        isStrengthBoardExpanded = boardExpanded,
+                        isStrengthCurvesExpanded = curvesExpanded
+                    )
+                }
             }
         }
 
@@ -513,11 +549,16 @@ class CodexViewModel @Inject constructor(
                 ) }
 
                 loadCodexData(period)
+                loadMajorLiftStrengthCurves(period)
+                loadMuscleMapSnapshot(period)
                 loadVitalsData(period, _uiState.value.vitalsType)
                 loadVitalsGroupData(period, _uiState.value.vitalsGroup)
                 loadFuelHistory(period)
                 if (lastExerciseId != null) {
-                    loadDossier(lastExerciseId)
+                    loadDossier(lastExerciseId, period)
+                } else {
+                    dossierJob?.cancel()
+                    _uiState.update { it.copy(dossier = null) }
                 }
             }
         }
@@ -558,6 +599,10 @@ class CodexViewModel @Inject constructor(
         viewModelScope.launch {
             dataStore.setCodexWing(wing.name)
         }
+    }
+
+    fun selectOpsLogSubPanel(subPanel: CodexOpsLogSubPanel) {
+        _uiState.update { it.copy(activeOpsLogSubPanel = subPanel) }
     }
 
     fun selectStackSubPanel(subPanel: CodexStackSubPanel) {
@@ -1974,37 +2019,140 @@ class CodexViewModel @Inject constructor(
         }
     }
 
-    private fun loadDossier(exerciseId: String) {
+    fun toggleStrengthCurveRepCap() {
+        val next = if (_repCapFlow.value == null) StrengthCurveCalculator.DEFAULT_REP_CAP else null
+        _repCapFlow.value = next
+        _uiState.update { it.copy(strengthCurveRepCap = next) }
+    }
+
+    fun toggleStrengthBoardExpanded() {
+        val next = !_uiState.value.isStrengthBoardExpanded
+        _uiState.update { it.copy(isStrengthBoardExpanded = next) }
         viewModelScope.launch {
-            val range = getRangeForPeriod(CodexPeriod.ALL)
-            val logsFlow = workoutRepository.getLogsForExerciseBetween(exerciseId, range.first, range.second)
+            dataStore.setCodexStrengthBoardExpanded(next)
+        }
+    }
+
+    fun toggleStrengthCurvesExpanded() {
+        val next = !_uiState.value.isStrengthCurvesExpanded
+        _uiState.update { it.copy(isStrengthCurvesExpanded = next) }
+        viewModelScope.launch {
+            dataStore.setCodexStrengthCurvesExpanded(next)
+        }
+    }
+
+    private fun loadMajorLiftStrengthCurves(period: CodexPeriod) {
+        majorLiftCurvesJob?.cancel()
+        val (start, end) = getRangeForPeriod(period)
+        majorLiftCurvesJob = viewModelScope.launch {
+            combine(
+                workoutRepository.getCompletedWorkingSetsBetween(start, end),
+                workoutRepository.getExerciseDefinitions(),
+                workoutPreferencesDataStore.preferNativeOverHeavy,
+                _repCapFlow
+            ) { sets, exercises, preferNative, repCap ->
+                StrengthCurveCalculator.buildMajorLiftSeries(
+                    exercises = exercises,
+                    sets = sets,
+                    preferNativeOverHeavy = preferNative,
+                    repCap = repCap
+                )
+            }.collect { curves ->
+                _uiState.update { it.copy(majorLiftStrengthCurves = curves) }
+            }
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun loadMuscleMapSnapshot(period: CodexPeriod) {
+        muscleMapJob?.cancel()
+        val (start, end) = getRangeForPeriod(period)
+        muscleMapJob = viewModelScope.launch {
+            workoutPreferencesDataStore.preferNativeOverHeavy
+                .flatMapLatest { preferNative ->
+                    workoutRepository.getMuscleMapSnapshot(
+                        from = start,
+                        to = end,
+                        preferNativeOverHeavy = preferNative
+                    )
+                }
+                .collect { snapshot ->
+                    _uiState.update { it.copy(muscleMapSnapshot = snapshot) }
+                }
+        }
+    }
+
+    private fun loadDossier(exerciseId: String, period: CodexPeriod = _uiState.value.selectedPeriod) {
+        dossierJob?.cancel()
+        dossierJob = viewModelScope.launch {
+            val allRange = getRangeForPeriod(CodexPeriod.ALL)
+            val periodRange = getRangeForPeriod(period)
+            val logsFlow = workoutRepository.getLogsForExerciseBetween(exerciseId, allRange.first, allRange.second)
             val accFlow = workoutRepository.getAccomplishments(exerciseId)
             val progressionFlow = workoutRepository.getProgressionState(exerciseId)
-            val sessionsFlow = workoutRepository.getSessionsBetween(range.first, range.second)
+            val sessionsFlow = workoutRepository.getSessionsBetween(allRange.first, allRange.second)
+            val workingSetsFlow = workoutRepository.getCompletedWorkingSetsBetween(periodRange.first, periodRange.second)
+            val exercisesFlow = workoutRepository.getExerciseDefinitions()
             val preferNativeFlow = workoutPreferencesDataStore.preferNativeOverHeavy
-            val exercise = _uiState.value.availableExercises.find { it.id == exerciseId } ?: return@launch
 
-            combine(
+            val baseDataFlow = combine(
                 logsFlow,
                 accFlow,
                 progressionFlow,
                 sessionsFlow,
-                preferNativeFlow
-            ) { logs, accomplishments, progression, allSessions, preferNative ->
-                val sourcesById = allSessions.associate { it.first.id to it.first.source }
-                processDossier(
-                    exercise = exercise,
+                exercisesFlow
+            ) { logs, accomplishments, progression, allSessions, exercises ->
+                DossierBaseInputs(
+                    exercise = exercises.find { it.id == exerciseId },
                     logs = logs,
                     accomplishments = accomplishments,
                     progression = progression,
-                    sessionSourcesById = sourcesById,
-                    preferNativeOverHeavy = preferNative
+                    sessionSourcesById = allSessions.associate { it.first.id to it.first.source },
+                    sessionDeloadById = allSessions.associate { it.first.id to it.first.isDeload }
+                )
+            }
+
+            combine(
+                baseDataFlow,
+                workingSetsFlow,
+                preferNativeFlow,
+                _repCapFlow
+            ) { base, workingSets, preferNative, repCap ->
+                val exercise = base.exercise ?: return@combine null
+                val e1rmSeries = StrengthCurveCalculator.buildSeriesForExercise(
+                    exerciseId = exercise.id,
+                    exerciseName = exercise.name,
+                    familyId = exercise.familyId,
+                    sets = workingSets,
+                    preferNativeOverHeavy = preferNative,
+                    repCap = repCap
+                )
+                processDossier(
+                    exercise = exercise,
+                    logs = base.logs,
+                    accomplishments = base.accomplishments,
+                    progression = base.progression,
+                    sessionSourcesById = base.sessionSourcesById,
+                    sessionDeloadById = base.sessionDeloadById,
+                    preferNativeOverHeavy = preferNative,
+                    e1rmSeries = e1rmSeries
                 )
             }.collect { dossier ->
-                _uiState.update { it.copy(dossier = dossier) }
+                if (dossier != null) {
+                    _uiState.update { it.copy(dossier = dossier) }
+                }
             }
         }
     }
+
+    private data class DossierBaseInputs(
+        val exercise: Exercise?,
+        val logs: List<Pair<WorkoutLog, List<SetLog>>>,
+        val accomplishments: ExerciseAccomplishments?,
+        val progression: com.neon.ascent.core.domain.workout.models.ProgressionState?,
+        val sessionSourcesById: Map<String, SessionSource>,
+        val sessionDeloadById: Map<String, Boolean>
+    )
 
     private fun processDossier(
         exercise: Exercise,
@@ -2012,7 +2160,9 @@ class CodexViewModel @Inject constructor(
         accomplishments: ExerciseAccomplishments?,
         progression: com.neon.ascent.core.domain.workout.models.ProgressionState?,
         sessionSourcesById: Map<String, SessionSource> = emptyMap(),
-        preferNativeOverHeavy: Boolean = true
+        sessionDeloadById: Map<String, Boolean> = emptyMap(),
+        preferNativeOverHeavy: Boolean = true,
+        e1rmSeries: StrengthCurveSeries? = null
     ): ExerciseDossier {
         val zone = ZoneId.systemDefault()
         val sessions = mutableListOf<DossierSession>()
@@ -2037,7 +2187,8 @@ class CodexViewModel @Inject constructor(
             val widowmakerSet = completedSets.find { it.type == SetType.WIDOWMAKER }
             val heavySet = completedSets.find { it.type == SetType.NORMAL || it.type == SetType.FAILURE || it.type == SetType.POWER }
 
-            val isProbablyDeload = clusterSets.isEmpty() && completedSets.count { it.type == SetType.NORMAL } >= 3
+            val isProbablyDeload = sessionDeloadById[log.sessionId]
+                ?: (clusterSets.isEmpty() && completedSets.count { it.type == SetType.NORMAL } >= 3)
 
             if (clusterSets.isNotEmpty()) {
                 val weight = clusterSets.first().weight
@@ -2121,11 +2272,12 @@ class CodexViewModel @Inject constructor(
             widowmakerSeries = widowmakerSeries,
             repRange = repRange,
             nextIncrementCopy = incrementCopy,
-            isStalled = (progression?.consecutiveMisses ?: 0) >= 2,
+            isStalled = ((progression?.consecutiveMisses ?: 0) >= 2) || (e1rmSeries?.stallSignal?.isStalled == true),
             weeklyVelocityLbs = weeklyVelocity,
             targetWeightLbs = defaultTargetWeight,
             predictedTargetDate = predictedDate,
-            predictionConfidenceText = confidenceText
+            predictionConfidenceText = confidenceText,
+            e1rmSeries = e1rmSeries
         )
     }
 

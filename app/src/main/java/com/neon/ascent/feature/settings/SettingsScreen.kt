@@ -82,6 +82,7 @@ fun SettingsScreen(
     val haptic = LocalHapticFeedback.current
     val biometricLockEnabled by viewModel.isBiometricLockEnabled.collectAsState()
     val selfMapIntakeMode by viewModel.selfMapIntakeMode.collectAsState()
+    val preferNativeOverHeavy by viewModel.preferNativeOverHeavy.collectAsState()
     val biometricAuthManager = remember { BiometricAuthManager(context) }
 
     var showResetDialog by remember { mutableStateOf(false) }
@@ -302,6 +303,28 @@ fun SettingsScreen(
                                 )
                             }
                         }
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(24.dp))
+
+            CyberFrame(label = "CODEX // OPS_LOG") {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ToggleSetting(
+                        label = "PREFER NATIVE SESSIONS",
+                        checked = preferNativeOverHeavy,
+                        onCheckedChange = { enabled ->
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            viewModel.setPreferNativeOverHeavy(enabled)
+                        }
+                    )
+                    Text(
+                        text = "Use native Neon Ascent sessions over HEAVY imports when both exist on the same day for strength curves and Muscle Map.",
+                        color = Color.White.copy(alpha = 0.6f),
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        lineHeight = 15.sp
                     )
                 }
             }

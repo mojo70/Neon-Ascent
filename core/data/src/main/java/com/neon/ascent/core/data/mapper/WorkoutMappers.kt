@@ -74,6 +74,19 @@ fun com.neon.ascent.core.domain.workout.importer.HeavyExerciseMapping.toEntity()
     updatedAt = updatedAt
 )
 
+fun CompletedWorkingSetRow.toDomain() = CompletedWorkingSet(
+    sessionId = sessionId,
+    sessionDate = sessionDate,
+    sessionSource = safeEnumValueOf(sessionSource, SessionSource.NATIVE),
+    isDeload = isDeload,
+    workoutLogId = workoutLogId,
+    exerciseId = exerciseId,
+    weight = weight,
+    reps = reps,
+    setType = safeEnumValueOf(setType, SetType.NORMAL),
+    setTimestamp = setTimestamp
+)
+
 fun ProtocolCycleEntity.toDomain() = ProtocolCycle(
     id = id,
     userId = userId,

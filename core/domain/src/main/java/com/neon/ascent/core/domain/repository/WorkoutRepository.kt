@@ -109,4 +109,43 @@ interface WorkoutRepository {
         logs: List<WorkoutLog>,
         sets: List<SetLog>
     )
+
+    // Strength curves & completed working-set projections
+    fun getCompletedWorkingSetsBetween(
+        from: java.time.Instant,
+        to: java.time.Instant
+    ): Flow<List<CompletedWorkingSet>>
+
+    fun getStrengthCurveForExercise(
+        exerciseId: String,
+        from: java.time.Instant,
+        to: java.time.Instant,
+        preferNativeOverHeavy: Boolean = true,
+        repCap: Int? = com.neon.ascent.core.domain.workout.rules.StrengthCurveCalculator.DEFAULT_REP_CAP,
+        stallSessionWindow: Int = com.neon.ascent.core.domain.workout.rules.StrengthCurveCalculator.DEFAULT_STALL_SESSIONS
+    ): Flow<StrengthCurveSeries>
+
+    fun getStrengthCurvesForExercises(
+        exerciseIds: List<String>,
+        from: java.time.Instant,
+        to: java.time.Instant,
+        preferNativeOverHeavy: Boolean = true,
+        repCap: Int? = com.neon.ascent.core.domain.workout.rules.StrengthCurveCalculator.DEFAULT_REP_CAP,
+        stallSessionWindow: Int = com.neon.ascent.core.domain.workout.rules.StrengthCurveCalculator.DEFAULT_STALL_SESSIONS
+    ): Flow<List<StrengthCurveSeries>>
+
+    fun getMajorLiftStrengthCurves(
+        from: java.time.Instant,
+        to: java.time.Instant,
+        preferNativeOverHeavy: Boolean = true,
+        repCap: Int? = com.neon.ascent.core.domain.workout.rules.StrengthCurveCalculator.DEFAULT_REP_CAP,
+        stallSessionWindow: Int = com.neon.ascent.core.domain.workout.rules.StrengthCurveCalculator.DEFAULT_STALL_SESSIONS
+    ): Flow<List<StrengthCurveSeries>>
+
+    // Muscle-group volume aggregation + rolling-baseline imbalance callouts
+    fun getMuscleMapSnapshot(
+        from: java.time.Instant,
+        to: java.time.Instant,
+        preferNativeOverHeavy: Boolean = true
+    ): Flow<MuscleMapSnapshot>
 }

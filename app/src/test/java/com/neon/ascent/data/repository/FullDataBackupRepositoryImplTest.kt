@@ -322,6 +322,56 @@ class FullDataBackupRepositoryImplTest {
             upsertWorkoutLogs(logs)
             upsertSetLogs(sets)
         }
+
+        private fun queryCompletedWorkingSets(
+            exerciseId: String?,
+            from: Instant?,
+            to: Instant
+        ): List<CompletedWorkingSetRow> {
+            val nonWorking = setOf("WARMUP", "STRETCH", "PARTIAL")
+            return sets.values
+                .mapNotNull { set ->
+                    val log = logs[set.workoutLogId] ?: return@mapNotNull null
+                    val session = sessions[log.sessionId] ?: return@mapNotNull null
+                    if (exerciseId != null && log.exerciseId != exerciseId) return@mapNotNull null
+                    if (!set.isCompleted || set.isWarmup || set.isLoadedStretch || set.isLengthenedPartial) return@mapNotNull null
+                    if (set.setType in nonWorking || set.weight <= 0f || set.reps <= 0) return@mapNotNull null
+                    if (from != null && session.date.isBefore(from)) return@mapNotNull null
+                    if (session.date.isAfter(to)) return@mapNotNull null
+                    CompletedWorkingSetRow(
+                        sessionId = session.id,
+                        sessionDate = session.date,
+                        sessionSource = session.source,
+                        isDeload = session.isDeload,
+                        workoutLogId = log.id,
+                        exerciseId = log.exerciseId,
+                        weight = set.weight,
+                        reps = set.reps,
+                        setType = set.setType,
+                        setTimestamp = set.timestamp
+                    )
+                }
+                .sortedWith(compareBy({ it.sessionDate }, { it.setTimestamp }))
+        }
+
+        override fun getCompletedWorkingSetsBetween(from: Instant, to: Instant): Flow<List<CompletedWorkingSetRow>> =
+            flowOf(queryCompletedWorkingSets(null, from, to))
+
+        override fun getAllCompletedWorkingSetsUpTo(to: Instant): Flow<List<CompletedWorkingSetRow>> =
+            flowOf(queryCompletedWorkingSets(null, null, to))
+
+        override fun getCompletedWorkingSetsForExerciseBetween(
+            exerciseId: String,
+            from: Instant,
+            to: Instant
+        ): Flow<List<CompletedWorkingSetRow>> =
+            flowOf(queryCompletedWorkingSets(exerciseId, from, to))
+
+        override fun getAllCompletedWorkingSetsForExerciseUpTo(
+            exerciseId: String,
+            to: Instant
+        ): Flow<List<CompletedWorkingSetRow>> =
+            flowOf(queryCompletedWorkingSets(exerciseId, null, to))
     }
 
     private class FakeBiomarkerDao : BiomarkerDao {
@@ -1117,7 +1167,7 @@ class FullDataBackupRepositoryImplTest {
 
         // Export payload
         val exportedJson = repository.exportBackupJson(BackupScope())
-        assertTrue(exportedJson.contains("\"version\": 14"))
+        assertTrue(exportedJson.contains("\"version\": 15"))
         assertTrue(exportedJson.contains("\"settingsPayload\""))
         assertTrue(exportedJson.contains("\"operativeProfile\""))
         assertTrue(exportedJson.contains("V_Test"))
@@ -1198,7 +1248,7 @@ class FullDataBackupRepositoryImplTest {
         val json = repository.exportBackupJson(BackupScope())
         assertTrue("JSON should contain goalsPayload", json.contains("goalsPayload"))
         assertTrue("JSON should contain selfMapPayload", json.contains("selfMapPayload"))
-        assertTrue("JSON should contain version 14", json.contains("\"version\": 14"))
+        assertTrue("JSON should contain version 15", json.contains("\"version\": 15"))
 
         // Reset fake DAOs to test restore
         ascensionDao.directives.clear()
@@ -1599,7 +1649,7 @@ class FullDataBackupRepositoryImplTest {
         coreDatabase.fakeLibraryDao.insertHighlight(highlight)
 
         val exportedJson = repository.exportBackupJson(BackupScope())
-        assertTrue("JSON should contain version 14", exportedJson.contains("\"version\": 14"))
+        assertTrue("JSON should contain version 15", exportedJson.contains("\"version\": 15"))
         assertTrue("JSON should contain ritesPayload", exportedJson.contains("ritesPayload"))
         assertTrue("JSON should contain libraryPayload", exportedJson.contains("libraryPayload"))
         assertTrue("JSON should contain preferencesPayload", exportedJson.contains("preferencesPayload"))
@@ -1825,7 +1875,7 @@ class FullDataBackupRepositoryImplTest {
 
         // Act - export payload v11
         val exportedJson = repository.exportBackupJson(BackupScope())
-        assertTrue("JSON should contain version 14", exportedJson.contains("\"version\": 14"))
+        assertTrue("JSON should contain version 15", exportedJson.contains("\"version\": 15"))
         assertTrue("JSON should contain chronicle entry", exportedJson.contains("Daily Origin Day Card reflection note for backup v6"))
         assertTrue("JSON should contain dayLinks or localDate", exportedJson.contains("2026-10-23"))
 
@@ -1864,7 +1914,7 @@ class FullDataBackupRepositoryImplTest {
 
         val exportedJson = repository.exportBackupJson(BackupScope())
 
-        assertTrue("JSON should contain version 14", exportedJson.contains("\"version\": 14"))
+        assertTrue("JSON should contain version 15", exportedJson.contains("\"version\": 15"))
         assertTrue("JSON should contain dietPayload", exportedJson.contains("dietPayload"))
         assertTrue("JSON should contain activeDietId", exportedJson.contains("\"activeDietId\": \"cyber_cyclical_diet\""))
         assertTrue("JSON should contain preferredProteinGramsPerKg", exportedJson.contains("\"preferredProteinGramsPerKg\": 2.0"))
@@ -1905,7 +1955,7 @@ class FullDataBackupRepositoryImplTest {
 
         val exportedJson = repository.exportBackupJson(BackupScope())
 
-        assertTrue("JSON should contain version 14", exportedJson.contains("\"version\": 14"))
+        assertTrue("JSON should contain version 15", exportedJson.contains("\"version\": 15"))
         assertTrue("JSON should contain supplementPayload", exportedJson.contains("supplementPayload"))
         assertTrue("JSON should contain caffeine", exportedJson.contains("caffeine"))
         assertTrue("JSON should contain l_theanine", exportedJson.contains("l_theanine"))
@@ -1948,7 +1998,7 @@ class FullDataBackupRepositoryImplTest {
 
         val exportedJson = repository.exportBackupJson(BackupScope())
 
-        assertTrue("JSON should contain version 14", exportedJson.contains("\"version\": 14"))
+        assertTrue("JSON should contain version 15", exportedJson.contains("\"version\": 15"))
         assertTrue("JSON should contain biohackingProtocolPayload", exportedJson.contains("biohackingProtocolPayload"))
         assertTrue("JSON should contain finnish_sauna", exportedJson.contains("finnish_sauna"))
         assertTrue("JSON should contain cold_water_immersion", exportedJson.contains("cold_water_immersion"))
@@ -2109,7 +2159,7 @@ class FullDataBackupRepositoryImplTest {
         labsFocusDataStore.setLabsFocus(sampleFocus)
 
         val exportedJson = repository.exportBackupJson(BackupScope())
-        assertTrue(exportedJson.contains("\"version\":14") || exportedJson.contains("\"version\": 14"))
+        assertTrue(exportedJson.contains("\"version\":15") || exportedJson.contains("\"version\": 15"))
         assertTrue(exportedJson.contains("labsFocusPayload"))
         assertTrue(exportedJson.contains("LONGEVITY_HEALTHSPAN"))
 
@@ -2313,7 +2363,7 @@ class FullDataBackupRepositoryImplTest {
 
         // Export after import
         val exportedJson = repository.exportBackupJson(BackupScope(includeWorkout = true))
-        assertTrue(exportedJson.contains("\"version\":14") || exportedJson.contains("\"version\": 14"))
+        assertTrue(exportedJson.contains("\"version\":15") || exportedJson.contains("\"version\": 15"))
         assertTrue(exportedJson.contains("\"source\": \"HEAVY\"") || exportedJson.contains("\"source\":\"HEAVY\""))
         assertTrue(exportedJson.contains("heavyExerciseMappings"))
         assertTrue(exportedJson.contains("viking press"))
@@ -2423,6 +2473,88 @@ class FullDataBackupRepositoryImplTest {
         assertEquals(1, workoutDao.logs.size)
         assertEquals(1, workoutDao.sets.size)
         assertTrue(workoutDao.heavyMappings.isEmpty())
+    }
+
+    @Test
+    fun `export and restore v15 round trip preserves preferNativeOverHeavy false and true`() = runBlocking {
+        val workoutPrefs = com.neon.ascent.core.data.datastore.WorkoutPreferencesDataStore(testContext)
+
+        // 1. Export with preferNativeOverHeavy = false
+        workoutPrefs.setPreferNativeOverHeavy(false)
+        val exportedFalseJson = repository.exportBackupJson(BackupScope())
+        assertTrue(
+            "JSON should contain version 15",
+            exportedFalseJson.contains("\"version\": 15") || exportedFalseJson.contains("\"version\":15")
+        )
+        assertTrue(
+            "JSON should contain preferNativeOverHeavy false",
+            exportedFalseJson.contains("\"preferNativeOverHeavy\": false") ||
+                exportedFalseJson.contains("\"preferNativeOverHeavy\":false")
+        )
+
+        // Flip local state to true, then restore via the single restoreBackupJson path
+        workoutPrefs.setPreferNativeOverHeavy(true)
+        assertTrue(workoutPrefs.preferNativeOverHeavy.first())
+
+        val restoreFalse = repository.restoreBackupJson(exportedFalseJson, RestoreMode.REPLACE)
+        assertTrue(restoreFalse.success)
+        assertFalse(workoutPrefs.preferNativeOverHeavy.first())
+
+        // 2. Export with preferNativeOverHeavy = true, flip local to false, then restore
+        workoutPrefs.setPreferNativeOverHeavy(true)
+        val exportedTrueJson = repository.exportBackupJson(BackupScope())
+        workoutPrefs.setPreferNativeOverHeavy(false)
+        assertFalse(workoutPrefs.preferNativeOverHeavy.first())
+
+        val restoreTrue = repository.restoreBackupJson(exportedTrueJson, RestoreMode.MERGE)
+        assertTrue(restoreTrue.success)
+        assertTrue(workoutPrefs.preferNativeOverHeavy.first())
+    }
+
+    @Test
+    fun `restore legacy v14 payload without preferNativeOverHeavy succeeds and defaults to true on REPLACE`() = runBlocking {
+        val workoutPrefs = com.neon.ascent.core.data.datastore.WorkoutPreferencesDataStore(testContext)
+        workoutPrefs.setPreferNativeOverHeavy(false)
+        assertFalse(workoutPrefs.preferNativeOverHeavy.first())
+
+        val legacyV14Json = """
+            {
+              "version": 14,
+              "exportedAt": "2026-06-01T00:00:00Z",
+              "appVersion": "1.0",
+              "preferencesPayload": {
+                "defaultRestTimeSeconds": 75,
+                "autoStartRestTimer": true,
+                "workSetRestTimeSeconds": 120,
+                "workoutLayoutMode": "CLASSIC",
+                "codexPeriod": "THIRTY_DAYS",
+                "codexWing": "OPS_LOG"
+              }
+            }
+        """.trimIndent()
+
+        val result = repository.restoreBackupJson(legacyV14Json, RestoreMode.REPLACE)
+        assertTrue(result.success)
+        assertTrue(workoutPrefs.preferNativeOverHeavy.first())
+    }
+
+    @Test
+    fun `export and restore v15 preserves collapsed state of Codex Strength Board and Strength Curves`() = runBlocking {
+        val healthPrefs = com.neon.ascent.core.data.datastore.HealthPreferencesDataStore(testContext)
+        healthPrefs.setCodexStrengthBoardExpanded(false)
+        healthPrefs.setCodexStrengthCurvesExpanded(false)
+
+        val exported = repository.exportBackupJson(BackupScope())
+
+        healthPrefs.setCodexStrengthBoardExpanded(true)
+        healthPrefs.setCodexStrengthCurvesExpanded(true)
+        assertTrue(healthPrefs.codexStrengthBoardExpanded.first())
+        assertTrue(healthPrefs.codexStrengthCurvesExpanded.first())
+
+        val result = repository.restoreBackupJson(exported, RestoreMode.REPLACE)
+        assertTrue(result.success)
+        assertFalse(healthPrefs.codexStrengthBoardExpanded.first())
+        assertFalse(healthPrefs.codexStrengthCurvesExpanded.first())
     }
 }
 

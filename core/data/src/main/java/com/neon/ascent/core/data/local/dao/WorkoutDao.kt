@@ -398,7 +398,138 @@ interface WorkoutDao {
             upsertSetLogs(sets)
         }
     }
+
+    // Flat completed working-set projections for strength curves and muscle-map rollups
+    @Query("""
+        SELECT
+            ws.id AS sessionId,
+            ws.date AS sessionDate,
+            ws.source AS sessionSource,
+            ws.isDeload AS isDeload,
+            wl.id AS workoutLogId,
+            wl.exerciseId AS exerciseId,
+            sl.weight AS weight,
+            sl.reps AS reps,
+            sl.setType AS setType,
+            sl.timestamp AS setTimestamp
+        FROM set_logs sl
+        INNER JOIN workout_logs wl ON sl.workoutLogId = wl.id
+        INNER JOIN workout_sessions ws ON wl.sessionId = ws.id
+        WHERE sl.isCompleted = 1
+          AND sl.isWarmup = 0
+          AND sl.setType NOT IN ('WARMUP', 'STRETCH', 'PARTIAL')
+          AND sl.isLoadedStretch = 0
+          AND sl.isLengthenedPartial = 0
+          AND sl.weight > 0
+          AND sl.reps > 0
+          AND ws.date BETWEEN :from AND :to
+        ORDER BY ws.date ASC, sl.timestamp ASC
+    """)
+    fun getCompletedWorkingSetsBetween(from: Instant, to: Instant): Flow<List<CompletedWorkingSetRow>>
+
+    @Query("""
+        SELECT
+            ws.id AS sessionId,
+            ws.date AS sessionDate,
+            ws.source AS sessionSource,
+            ws.isDeload AS isDeload,
+            wl.id AS workoutLogId,
+            wl.exerciseId AS exerciseId,
+            sl.weight AS weight,
+            sl.reps AS reps,
+            sl.setType AS setType,
+            sl.timestamp AS setTimestamp
+        FROM set_logs sl
+        INNER JOIN workout_logs wl ON sl.workoutLogId = wl.id
+        INNER JOIN workout_sessions ws ON wl.sessionId = ws.id
+        WHERE sl.isCompleted = 1
+          AND sl.isWarmup = 0
+          AND sl.setType NOT IN ('WARMUP', 'STRETCH', 'PARTIAL')
+          AND sl.isLoadedStretch = 0
+          AND sl.isLengthenedPartial = 0
+          AND sl.weight > 0
+          AND sl.reps > 0
+          AND ws.date <= :to
+        ORDER BY ws.date ASC, sl.timestamp ASC
+    """)
+    fun getAllCompletedWorkingSetsUpTo(to: Instant): Flow<List<CompletedWorkingSetRow>>
+
+    @Query("""
+        SELECT
+            ws.id AS sessionId,
+            ws.date AS sessionDate,
+            ws.source AS sessionSource,
+            ws.isDeload AS isDeload,
+            wl.id AS workoutLogId,
+            wl.exerciseId AS exerciseId,
+            sl.weight AS weight,
+            sl.reps AS reps,
+            sl.setType AS setType,
+            sl.timestamp AS setTimestamp
+        FROM set_logs sl
+        INNER JOIN workout_logs wl ON sl.workoutLogId = wl.id
+        INNER JOIN workout_sessions ws ON wl.sessionId = ws.id
+        WHERE wl.exerciseId = :exerciseId
+          AND sl.isCompleted = 1
+          AND sl.isWarmup = 0
+          AND sl.setType NOT IN ('WARMUP', 'STRETCH', 'PARTIAL')
+          AND sl.isLoadedStretch = 0
+          AND sl.isLengthenedPartial = 0
+          AND sl.weight > 0
+          AND sl.reps > 0
+          AND ws.date BETWEEN :from AND :to
+        ORDER BY ws.date ASC, sl.timestamp ASC
+    """)
+    fun getCompletedWorkingSetsForExerciseBetween(
+        exerciseId: String,
+        from: Instant,
+        to: Instant
+    ): Flow<List<CompletedWorkingSetRow>>
+
+    @Query("""
+        SELECT
+            ws.id AS sessionId,
+            ws.date AS sessionDate,
+            ws.source AS sessionSource,
+            ws.isDeload AS isDeload,
+            wl.id AS workoutLogId,
+            wl.exerciseId AS exerciseId,
+            sl.weight AS weight,
+            sl.reps AS reps,
+            sl.setType AS setType,
+            sl.timestamp AS setTimestamp
+        FROM set_logs sl
+        INNER JOIN workout_logs wl ON sl.workoutLogId = wl.id
+        INNER JOIN workout_sessions ws ON wl.sessionId = ws.id
+        WHERE wl.exerciseId = :exerciseId
+          AND sl.isCompleted = 1
+          AND sl.isWarmup = 0
+          AND sl.setType NOT IN ('WARMUP', 'STRETCH', 'PARTIAL')
+          AND sl.isLoadedStretch = 0
+          AND sl.isLengthenedPartial = 0
+          AND sl.weight > 0
+          AND sl.reps > 0
+          AND ws.date <= :to
+        ORDER BY ws.date ASC, sl.timestamp ASC
+    """)
+    fun getAllCompletedWorkingSetsForExerciseUpTo(
+        exerciseId: String,
+        to: Instant
+    ): Flow<List<CompletedWorkingSetRow>>
 }
+
+data class CompletedWorkingSetRow(
+    val sessionId: String,
+    val sessionDate: Instant,
+    val sessionSource: String,
+    val isDeload: Boolean,
+    val workoutLogId: String,
+    val exerciseId: String,
+    val weight: Float,
+    val reps: Int,
+    val setType: String,
+    val setTimestamp: Instant
+)
 
 data class SessionDateAndDeload(
     val date: Instant,

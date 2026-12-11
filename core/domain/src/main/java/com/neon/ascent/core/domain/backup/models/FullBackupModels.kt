@@ -75,7 +75,7 @@ data class RestoreResult(
 )
 
 data class NeonAscentBackupPayload(
-    val version: Int = 14,
+    val version: Int = 15,
     val exportedAt: String,
     val appVersion: String = "1.0",
     val workoutPayload: WorkoutBackupSection? = null,
@@ -555,7 +555,9 @@ data class PreferencesBackupSection(
     val isAltarTrueTextMode: Boolean = false,
     val biometricLockEnabled: Boolean = false,
     val biometricLockTimeout: Int? = null,
-    val preferNativeOverHeavy: Boolean? = true
+    val preferNativeOverHeavy: Boolean? = true,
+    val codexStrengthBoardExpanded: Boolean? = true,
+    val codexStrengthCurvesExpanded: Boolean? = true
 )
 
 data class RitesBackupSection(
