@@ -38,6 +38,8 @@ class HealthPreferencesDataStore @Inject constructor(
         val CODEX_WING = stringPreferencesKey("codex_wing")
         val CODEX_STACK_SUB_PANEL = stringPreferencesKey("codex_stack_sub_panel")
         val CODEX_LAST_EXERCISE_ID = stringPreferencesKey("codex_last_exercise_id")
+        val CODEX_STRENGTH_BOARD_EXPANDED = booleanPreferencesKey("codex_strength_board_expanded")
+        val CODEX_STRENGTH_CURVES_EXPANDED = booleanPreferencesKey("codex_strength_curves_expanded")
         val HAS_BACKFILLED_BODY_DATA = booleanPreferencesKey("has_backfilled_body_data")
         val LAST_BODY_BACKFILL_HISTORY_STATE = booleanPreferencesKey("last_body_backfill_history_state")
     }
@@ -214,6 +216,22 @@ class HealthPreferencesDataStore @Inject constructor(
                 it[Keys.CODEX_LAST_EXERCISE_ID] = exerciseId 
             }
         }
+    }
+
+    val codexStrengthBoardExpanded: Flow<Boolean> = dataStore.data.map { prefs ->
+        prefs[Keys.CODEX_STRENGTH_BOARD_EXPANDED] ?: true
+    }
+
+    suspend fun setCodexStrengthBoardExpanded(expanded: Boolean) {
+        dataStore.edit { it[Keys.CODEX_STRENGTH_BOARD_EXPANDED] = expanded }
+    }
+
+    val codexStrengthCurvesExpanded: Flow<Boolean> = dataStore.data.map { prefs ->
+        prefs[Keys.CODEX_STRENGTH_CURVES_EXPANDED] ?: true
+    }
+
+    suspend fun setCodexStrengthCurvesExpanded(expanded: Boolean) {
+        dataStore.edit { it[Keys.CODEX_STRENGTH_CURVES_EXPANDED] = expanded }
     }
 
     /** Reset all health preferences (useful for debugging or user "Reset Data" option) */
