@@ -306,6 +306,7 @@ data class UserWorkoutProfileEntity(
     val scheduledDays: String, // JSON serialized List<ScheduledDay>
     val deepLinkToRoutine: Boolean,
     val autoWeightIncrement: Boolean = true,
+    val enableWarmupProgression: Boolean = true,
     val progressionMode: String = "FIXED_INCREMENT",
     val weightIncrementCompound: Float = 5.0f,
     val weightIncrementUpperCompound: Float = 5.0f,

@@ -294,6 +294,13 @@ fun WorkoutSettingsScreen(
                     onCheckedChange = { onUpdateProfile(tempProfile.copy(autoWeightIncrement = it)) }
                 )
 
+                SettingsToggleRow(
+                    label = "Warmup Weight Progression",
+                    description = "Automatically progress warmup set weights across sessions when working weight increases.",
+                    checked = tempProfile.enableWarmupProgression,
+                    onCheckedChange = { onUpdateProfile(tempProfile.copy(enableWarmupProgression = it)) }
+                )
+
                 if (tempProfile.autoWeightIncrement) {
                     Spacer(Modifier.height(12.dp))
                     Text(

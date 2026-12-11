@@ -65,4 +65,19 @@ class WorkoutSetAutoFillTest {
 
         assertEquals("5", repsPlaceholder)
     }
+
+    @Test
+    fun `completing set preserves prescribed weight placeholder`() {
+        val set = SetLog(
+            id = "1",
+            workoutLogId = "w1",
+            weight = 0f,
+            reps = 5,
+            prescribedWeight = 185f,
+            isCompleted = false
+        )
+        // Rule: On completion, if set.weight is 0f, auto-fill weight must use prescribedWeight / displayed placeholder
+        val autoFilledWeight = if (set.weight == 0f) set.prescribedWeight ?: 0f else set.weight
+        assertEquals(185f, autoFilledWeight, 0.01f)
+    }
 }

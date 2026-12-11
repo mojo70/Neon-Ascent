@@ -351,6 +351,7 @@ data class UserWorkoutProfileDto(
     val activeProtocol: String? = null,
     val sequencerEnabled: Boolean = false,
     val autoWeightIncrement: Boolean = false,
+    val enableWarmupProgression: Boolean? = true,
     val progressionMode: String = "FIXED_INCREMENT",
     val weightIncrementCompound: Float = 5f,
     val weightIncrementUpperCompound: Float = 5f,

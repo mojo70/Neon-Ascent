@@ -113,7 +113,7 @@ import com.neon.ascent.core.data.local.migration.MIGRATION_72_73
         NeonChargeMlSnapshotEntity::class,
         com.neon.ascent.core.data.local.entity.UserRoutineCustomizationEntity::class
     ],
-    version = 76,
+    version = 77,
     exportSchema = true
 )
 @TypeConverters(

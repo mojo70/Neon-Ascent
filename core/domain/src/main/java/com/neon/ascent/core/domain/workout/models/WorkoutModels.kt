@@ -587,6 +587,7 @@ data class UserWorkoutProfile(
 
     // Progression & Recovery Settings
     val autoWeightIncrement: Boolean = true,
+    val enableWarmupProgression: Boolean = true,
     val progressionMode: ProgressionMode = ProgressionMode.FIXED_INCREMENT,
     val weightIncrementCompound: Float = 5.0f,
     val weightIncrementUpperCompound: Float = 5.0f,

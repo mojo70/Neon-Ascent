@@ -2830,7 +2830,14 @@ class WorkoutViewModel @Inject constructor(
                         val targetWorkingWeight = if (progWeight > 0f) progWeight else if (prevWorkingWeight > 0f) prevWorkingWeight else routineSet.weight
 
                         val unitSys = userProfile?.unitSystem ?: UnitSystem.IMPERIAL
-                        val warmupWeights = if (targetWorkingWeight > 0f) WarmupCalculator.calculateWarmupWeights(targetWorkingWeight, unitSys) else emptyList()
+                        val enableWarmupProg = userProfile?.enableWarmupProgression ?: true
+                        val roundingStep = userProfile?.roundingIncrement ?: 5.0f
+                        val incStep = when {
+                            ProgressionCalculator.isLowerBodyCompound(routineExercise.exercise.movementType) -> userProfile?.weightIncrementLowerCompound ?: 10.0f
+                            ProgressionCalculator.isUpperBodyCompound(routineExercise.exercise.movementType) -> userProfile?.weightIncrementUpperCompound ?: 5.0f
+                            else -> userProfile?.weightIncrementIsolation ?: 5.0f
+                        }
+                        val prevWarmups = previousSets.filter { it.type == SetType.WARMUP }
 
                         var setWeight = routineSet.weight
                         var isAutoInc = false
@@ -2843,7 +2850,17 @@ class WorkoutViewModel @Inject constructor(
                                 autoIncReason = "Auto-incremented from ${prevWorkingWeight.toInt()} lbs to ${setWeight.toInt()} lbs due to hitting max rep goal"
                             }
                         } else if (routineSet.type == SetType.WARMUP) {
-                            val calcW = warmupWeights.getOrNull(warmupCount) ?: if (warmupCount == 0) targetWorkingWeight * 0.5f else targetWorkingWeight * 0.75f
+                            val prevWarmupW = prevWarmups.getOrNull(warmupCount)?.weight?.takeIf { it > 0f }
+                            val calcW = WarmupCalculator.resolveWarmupWeight(
+                                setIndex = warmupCount,
+                                prevWarmupWeight = prevWarmupW,
+                                targetWorkingWeight = targetWorkingWeight,
+                                prevWorkingWeight = prevWorkingWeight,
+                                enableWarmupProgression = enableWarmupProg,
+                                incrementStep = incStep,
+                                roundingStep = roundingStep,
+                                unitSystem = unitSys
+                            )
                             setWeight = if (calcW > 0f) calcW else setWeight
                             warmupCount++
                         }
@@ -3374,6 +3391,11 @@ class WorkoutViewModel @Inject constructor(
     }
 
     private fun getAutoFillWeight(setLog: SetLog): Float {
+        val prescribed = setLog.prescribedWeight
+        if (prescribed != null && prescribed > 0f) {
+            return prescribed
+        }
+
         val state = _uiState.value
         val log = state.logs.find { it.first.id == setLog.workoutLogId }?.first ?: return 0f
         val prevSets = state.previousLogs[log.exerciseId] ?: emptyList()
@@ -3383,32 +3405,53 @@ class WorkoutViewModel @Inject constructor(
             val currentSets = state.logs.find { it.first.id == setLog.workoutLogId }?.second ?: emptyList()
             val warmupSets = currentSets.filter { it.type == SetType.WARMUP }
             val index = warmupSets.indexOfFirst { it.id == setLog.id }
-            val targetW = progressionState?.currentWeight ?: prevSets.firstOrNull { it.type == SetType.REST_PAUSE || it.type == SetType.NORMAL }?.weight ?: 0f
-            if (targetW > 0f) {
-                val unitSys = state.userProfile?.unitSystem ?: UnitSystem.IMPERIAL
-                val calc = WarmupCalculator.calculateWarmupWeights(targetW, unitSys)
-                val calcW = calc.getOrNull(index) ?: (if (index == 0) targetW * 0.5f else targetW * 0.75f)
-                if (calcW > 0f) return calcW
-            }
+            val targetW = progressionState?.currentWeight
+                ?: prevSets.firstOrNull { it.type == SetType.REST_PAUSE || (it.type == SetType.NORMAL && it.clusterMiniSetIndex == null) }?.weight
+                ?: 0f
+            val prevWorkingW = prevSets.firstOrNull { it.type == SetType.REST_PAUSE || (it.type == SetType.NORMAL && it.clusterMiniSetIndex == null) }?.weight
             val prevWarmups = prevSets.filter { it.type == SetType.WARMUP }
-            return prevWarmups.getOrNull(index)?.weight ?: 0f
+            val prevWarmupW = prevWarmups.getOrNull(index)?.weight?.takeIf { it > 0f }
+            val userProfile = state.userProfile
+            val unitSys = userProfile?.unitSystem ?: UnitSystem.IMPERIAL
+            val enableWarmupProg = userProfile?.enableWarmupProgression ?: true
+            val roundingStep = userProfile?.roundingIncrement ?: 5.0f
+            val exercise = state.availableExercises.find { it.id == log.exerciseId }
+            val incStep = if (exercise != null) {
+                when {
+                    ProgressionCalculator.isLowerBodyCompound(exercise.movementType) -> userProfile?.weightIncrementLowerCompound ?: 10.0f
+                    ProgressionCalculator.isUpperBodyCompound(exercise.movementType) -> userProfile?.weightIncrementUpperCompound ?: 5.0f
+                    else -> userProfile?.weightIncrementIsolation ?: 5.0f
+                }
+            } else 5.0f
+
+            val resolvedW = WarmupCalculator.resolveWarmupWeight(
+                setIndex = index,
+                prevWarmupWeight = prevWarmupW,
+                targetWorkingWeight = targetW,
+                prevWorkingWeight = prevWorkingW,
+                enableWarmupProgression = enableWarmupProg,
+                incrementStep = incStep,
+                roundingStep = roundingStep,
+                unitSystem = unitSys
+            )
+            if (resolvedW > 0f) return resolvedW
+            return prevWarmupW ?: 0f
         }
 
         return if (setLog.clusterMiniSetIndex != null) {
             val prevClusterSets = prevSets.filter { it.clusterMiniSetIndex != null }
-            progressionState?.currentWeight 
-                ?: prevClusterSets.firstOrNull()?.weight 
-                ?: 0f
+            val prevSet = prevClusterSets.firstOrNull()
+            if (prevSet != null && prevSet.weight > 0f) prevSet.weight else (progressionState?.currentWeight ?: 0f)
         } else {
             val currentSets = state.logs.find { it.first.id == setLog.workoutLogId }?.second ?: emptyList()
             val typeSets = currentSets.filter { it.type == setLog.type && it.clusterMiniSetIndex == null }
             val index = typeSets.indexOfFirst { it.id == setLog.id }
             
             val prevTypeSets = prevSets.filter { it.type == setLog.type && it.clusterMiniSetIndex == null }
-            val prevSet = prevTypeSets.getOrNull(index)
+            val prevSet = if (index >= 0) prevTypeSets.getOrNull(index) else null
             
             val prevWFallback = progressionState?.currentWeight ?: 0f
-            if (prevSet != null && prevSet.weight > 0) prevSet.weight else prevWFallback
+            if (prevSet != null && prevSet.weight > 0f) prevSet.weight else prevWFallback
         }
     }
 
