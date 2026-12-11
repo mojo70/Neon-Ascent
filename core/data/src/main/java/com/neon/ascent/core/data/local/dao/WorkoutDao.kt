@@ -242,6 +242,13 @@ interface WorkoutDao {
     @Query("UPDATE workout_logs SET `order` = :newOrder WHERE id = :workoutLogId")
     suspend fun updateWorkoutLogOrder(workoutLogId: String, newOrder: Int)
 
+    @Transaction
+    suspend fun updateWorkoutLogOrders(orderedLogIds: List<String>) {
+        orderedLogIds.forEachIndexed { index, workoutLogId ->
+            updateWorkoutLogOrder(workoutLogId, index)
+        }
+    }
+
     @Query("UPDATE workout_logs SET showGoalReps = :show WHERE id = :workoutLogId")
     suspend fun updateShowGoalReps(workoutLogId: String, show: Boolean)
 

@@ -2,9 +2,11 @@ package com.neon.ascent.feature.workout.ui
 
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -14,7 +16,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -53,8 +54,10 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -289,7 +292,8 @@ fun WorkoutLoggingScreen(
                     ReorderExercisesScreen(
                         uiState = uiState,
                         onBack = { viewModel.stopReordering() },
-                        onMove = { from, to -> viewModel.moveWorkoutLog(from, to) },
+                        onMove = { from, to -> viewModel.moveWorkoutLog(from, to, persistImmediately = false) },
+                        onCommitOrder = { viewModel.persistWorkoutLogOrder() },
                         onRemove = { viewModel.removeWorkoutLog(it) },
                         onDone = { viewModel.stopReordering() }
                     )
@@ -3198,15 +3202,70 @@ fun CreateRoutineScreen(
                 }
             }
         } else {
-            LazyColumn(modifier = Modifier.weight(1f)) {
-                items(uiState.newRoutineExercises) { routineExercise ->
+            val lazyListState = rememberLazyListState()
+            val canReorder = uiState.newRoutineExercises.size > 1
+            val dragDropState = rememberRoutineExerciseDragDropState(
+                lazyListState = lazyListState,
+                itemCount = uiState.newRoutineExercises.size,
+                onMove = { from, to -> viewModel.moveExerciseInNewRoutine(from, to) }
+            )
+
+            LazyColumn(
+                state = lazyListState,
+                userScrollEnabled = !dragDropState.isDragging,
+                modifier = Modifier
+                    .weight(1f)
+                    .onGloballyPositioned { dragDropState.onListPositioned(it) }
+            ) {
+                itemsIndexed(
+                    items = uiState.newRoutineExercises,
+                    key = { index, item ->
+                        uiState.newRoutineExerciseKeys.getOrNull(index) ?: "${item.exercise.id}_$index"
+                    }
+                ) { index, routineExercise ->
+                    val itemKey = uiState.newRoutineExerciseKeys.getOrNull(index)
+                        ?: "${routineExercise.exercise.id}_$index"
+                    val isDragged = dragDropState.isItemDragged(itemKey)
+
                     RoutineExerciseItem(
                         routineExercise = routineExercise,
                         viewModel = viewModel,
+                        modifier = Modifier
+                            .animateItem(
+                                placementSpec = if (isDragged) {
+                                    null
+                                } else {
+                                    spring(
+                                        stiffness = Spring.StiffnessMediumLow,
+                                        visibilityThreshold = IntOffset(1, 1)
+                                    )
+                                }
+                            )
+                            .zIndex(if (isDragged) 1f else 0f)
+                            .graphicsLayer {
+                                translationY = if (isDragged) dragDropState.itemDisplacement(itemKey) else 0f
+                                scaleX = if (isDragged) 1.02f else 1f
+                                scaleY = if (isDragged) 1.02f else 1f
+                            },
+                        isDragged = isDragged,
+                        showDragHandle = canReorder,
+                        dragHandleModifier = Modifier.routineExerciseDragHandle(
+                            key = itemKey,
+                            enabled = canReorder,
+                            dragDropState = dragDropState
+                        ),
+                        headerDragModifier = Modifier.routineExerciseLongPressDrag(
+                            key = itemKey,
+                            enabled = canReorder,
+                            dragDropState = dragDropState
+                        ),
                         onRemove = { viewModel.removeExerciseFromNewRoutine(routineExercise) }
                     )
                 }
-                items(uiState.newRoutineAugments) { augment ->
+                items(
+                    items = uiState.newRoutineAugments,
+                    key = { "augment_${it.id}" }
+                ) { augment ->
                     val color = Color(android.graphics.Color.parseColor(augment.colorHex))
                     Surface(
                         modifier = Modifier.padding(16.dp).fillMaxWidth(),
@@ -3227,7 +3286,7 @@ fun CreateRoutineScreen(
                         }
                     }
                 }
-                item {
+                item(key = "add_routine_actions") {
                     Row(modifier = Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         TextButton(onClick = { showExercisePicker = true }) {
                             Icon(Icons.Default.Add, contentDescription = null, tint = Color(0xFF007AFF))
@@ -3409,15 +3468,68 @@ fun CreateAugmentScreen(
                 }
             }
         } else {
-            LazyColumn(modifier = Modifier.weight(1f)) {
-                items(uiState.newAugmentExercises) { routineExercise ->
+            val lazyListState = rememberLazyListState()
+            val canReorder = uiState.newAugmentExercises.size > 1
+            val dragDropState = rememberRoutineExerciseDragDropState(
+                lazyListState = lazyListState,
+                itemCount = uiState.newAugmentExercises.size,
+                onMove = { from, to -> viewModel.moveExerciseInNewRoutine(from, to) }
+            )
+
+            LazyColumn(
+                state = lazyListState,
+                userScrollEnabled = !dragDropState.isDragging,
+                modifier = Modifier
+                    .weight(1f)
+                    .onGloballyPositioned { dragDropState.onListPositioned(it) }
+            ) {
+                itemsIndexed(
+                    items = uiState.newAugmentExercises,
+                    key = { index, item ->
+                        uiState.newAugmentExerciseKeys.getOrNull(index) ?: "${item.exercise.id}_$index"
+                    }
+                ) { index, routineExercise ->
+                    val itemKey = uiState.newAugmentExerciseKeys.getOrNull(index)
+                        ?: "${routineExercise.exercise.id}_$index"
+                    val isDragged = dragDropState.isItemDragged(itemKey)
+
                     RoutineExerciseItem(
                         routineExercise = routineExercise,
                         viewModel = viewModel,
+                        modifier = Modifier
+                            .animateItem(
+                                placementSpec = if (isDragged) {
+                                    null
+                                } else {
+                                    spring(
+                                        stiffness = Spring.StiffnessMediumLow,
+                                        visibilityThreshold = IntOffset(1, 1)
+                                    )
+                                }
+                            )
+                            .zIndex(if (isDragged) 1f else 0f)
+                            .graphicsLayer {
+                                translationY = if (isDragged) dragDropState.itemDisplacement(itemKey) else 0f
+                                scaleX = if (isDragged) 1.02f else 1f
+                                scaleY = if (isDragged) 1.02f else 1f
+                            },
+                        isDragged = isDragged,
+                        showDragHandle = canReorder,
+                        dragHandleModifier = Modifier.routineExerciseDragHandle(
+                            key = itemKey,
+                            enabled = canReorder,
+                            dragDropState = dragDropState
+                        ),
+                        headerDragModifier = Modifier.routineExerciseLongPressDrag(
+                            key = itemKey,
+                            enabled = canReorder,
+                            dragDropState = dragDropState
+                        ),
+                        dragAccentColor = Color(0xFF00CCFF),
                         onRemove = { viewModel.removeExerciseFromNewRoutine(routineExercise) }
                     )
                 }
-                item {
+                item(key = "add_augment_exercise_action") {
                     TextButton(
                         onClick = { showExercisePicker = true },
                         modifier = Modifier
@@ -3468,28 +3580,64 @@ fun RoutineExerciseItem(
     routineExercise: RoutineExercise,
     viewModel: WorkoutViewModel,
     isPrescriptive: Boolean = false,
+    modifier: Modifier = Modifier,
+    isDragged: Boolean = false,
+    showDragHandle: Boolean = false,
+    dragHandleModifier: Modifier = Modifier,
+    headerDragModifier: Modifier = Modifier,
+    dragAccentColor: Color = Color(0xFF007AFF),
     onRemove: () -> Unit
 ) {
     val theme = LocalNeonTheme.current
     var showSetTypeSelectorForIndex by remember { mutableStateOf<Int?>(null) }
-    
-    Column(
-        modifier = Modifier
+
+    Box(
+        modifier = modifier
             .fillMaxWidth()
             .padding(16.dp)
-            .background(theme.surfaceRaised, RoundedCornerShape(12.dp))
-            .padding(16.dp)
     ) {
-        Row(
+        Surface(
             modifier = Modifier.fillMaxWidth(),
+            color = theme.surfaceRaised,
+            shape = RoundedCornerShape(12.dp),
+            shadowElevation = if (isDragged) 12.dp else 0.dp,
+            border = if (isDragged) BorderStroke(1.5.dp, dragAccentColor) else null
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp)
+            ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(headerDragModifier),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
+            if (showDragHandle) {
+                Box(
+                    modifier = Modifier
+                        .size(width = 32.dp, height = 40.dp)
+                        .then(dragHandleModifier),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    Icon(
+                        Icons.Default.DragIndicator,
+                        contentDescription = "Drag to reorder ${routineExercise.exercise.name}",
+                        tint = if (isDragged) dragAccentColor else theme.inkMuted.copy(alpha = 0.7f),
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
             Text(
                 routineExercise.exercise.name,
                 color = Color(0xFF007AFF),
                 fontSize = 18.sp,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
             IconButton(onClick = onRemove) {
                 Icon(Icons.Default.Close, contentDescription = "Remove", tint = theme.inkMuted, modifier = Modifier.size(20.dp))
@@ -3593,6 +3741,8 @@ fun RoutineExerciseItem(
             modifier = Modifier.fillMaxWidth()
         ) {
             Text("+ Add Set", color = Color(0xFF007AFF), fontSize = 14.sp)
+        }
+            }
         }
     }
 
@@ -4283,15 +4433,28 @@ fun ReorderExercisesScreen(
     onBack: () -> Unit,
     onMove: (Int, Int) -> Unit,
     onRemove: (WorkoutLog) -> Unit,
-    onDone: () -> Unit
+    onDone: () -> Unit,
+    onCommitOrder: () -> Unit = {}
 ) {
     val logs = uiState.logs
     val lazyListState = rememberLazyListState()
-    val density = LocalDensity.current
-    
-    // Drag and drop state
-    var draggedItemIndex by remember { mutableStateOf<Int?>(null) }
-    var draggingOffset by remember { mutableFloatStateOf(0f) }
+    val canReorder = logs.size > 1
+    val dragDropState = rememberRoutineExerciseDragDropState(
+        lazyListState = lazyListState,
+        itemCount = logs.size,
+        onMove = onMove,
+        onDragFinished = onCommitOrder
+    )
+
+    val moveWithArrow: (Int, Int) -> Unit = { from, to ->
+        val firstVisibleIndex = lazyListState.firstVisibleItemIndex
+        val firstVisibleOffset = lazyListState.firstVisibleItemScrollOffset
+        onMove(from, to)
+        onCommitOrder()
+        if (from == firstVisibleIndex || to == firstVisibleIndex) {
+            lazyListState.requestScrollToItem(firstVisibleIndex, firstVisibleOffset)
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -4324,56 +4487,59 @@ fun ReorderExercisesScreen(
         // Exercise List
         LazyColumn(
             state = lazyListState,
-            modifier = Modifier.weight(1f),
+            userScrollEnabled = !dragDropState.isDragging,
+            modifier = Modifier
+                .weight(1f)
+                .onGloballyPositioned { dragDropState.onListPositioned(it) },
             contentPadding = PaddingValues(top = 8.dp, bottom = 16.dp)
         ) {
             itemsIndexed(
-                items = logs, 
+                items = logs,
                 key = { _, item -> item.first.id }
             ) { index, logPair ->
                 val log = logPair.first
-                val isDragged = index == draggedItemIndex
+                val itemKey = log.id
+                val isDragged = dragDropState.isItemDragged(itemKey)
                 val exercise = remember(uiState.availableExercises, log.exerciseId) {
                     uiState.availableExercises.find { it.id == log.exerciseId }
                 }
-                
+
                 ReorderExerciseItem(
                     log = log,
                     exercise = exercise,
+                    isDragged = isDragged,
+                    canMoveUp = index > 0,
+                    canMoveDown = index < logs.size - 1,
                     modifier = Modifier
-                        .then(if (isDragged) Modifier.zIndex(1f) else Modifier)
+                        .animateItem(
+                            placementSpec = if (isDragged) {
+                                null
+                            } else {
+                                spring(
+                                    stiffness = Spring.StiffnessMediumLow,
+                                    visibilityThreshold = IntOffset(1, 1)
+                                )
+                            }
+                        )
+                        .zIndex(if (isDragged) 1f else 0f)
                         .graphicsLayer {
-                            translationY = if (isDragged) draggingOffset else 0f
+                            translationY = if (isDragged) dragDropState.itemDisplacement(itemKey) else 0f
                             scaleX = if (isDragged) 1.02f else 1f
                             scaleY = if (isDragged) 1.02f else 1f
                         },
+                    rowLongPressModifier = Modifier.routineExerciseLongPressDrag(
+                        key = itemKey,
+                        enabled = canReorder,
+                        dragDropState = dragDropState
+                    ),
+                    dragHandleModifier = Modifier.routineExerciseDragHandle(
+                        key = itemKey,
+                        enabled = canReorder,
+                        dragDropState = dragDropState
+                    ),
                     onRemove = { onRemove(log) },
-                    onMoveUp = { if (index > 0) onMove(index, index - 1) },
-                    onMoveDown = { if (index < uiState.logs.size - 1) onMove(index, index + 1) },
-                    onDragStart = {
-                        draggedItemIndex = index
-                    },
-                    onDrag = { offset ->
-                        draggingOffset += offset
-                        
-                        // Intelligent swap logic
-                        val itemHeight = with(density) { 72.dp.toPx() }
-                        val threshold = itemHeight * 0.6f
-                        
-                        if (draggingOffset > threshold && index < uiState.logs.size - 1) {
-                            onMove(index, index + 1)
-                            draggedItemIndex = index + 1
-                            draggingOffset -= itemHeight
-                        } else if (draggingOffset < -threshold && index > 0) {
-                            onMove(index, index - 1)
-                            draggedItemIndex = index - 1
-                            draggingOffset += itemHeight
-                        }
-                    },
-                    onDragEnd = {
-                        draggedItemIndex = null
-                        draggingOffset = 0f
-                    }
+                    onMoveUp = { if (index > 0) moveWithArrow(index, index - 1) },
+                    onMoveDown = { if (index < logs.size - 1) moveWithArrow(index, index + 1) }
                 )
             }
         }
@@ -4405,95 +4571,119 @@ fun ReorderExerciseItem(
     log: WorkoutLog,
     exercise: Exercise?,
     modifier: Modifier = Modifier,
+    isDragged: Boolean = false,
+    canMoveUp: Boolean = true,
+    canMoveDown: Boolean = true,
+    rowLongPressModifier: Modifier = Modifier,
+    dragHandleModifier: Modifier = Modifier,
     onRemove: () -> Unit,
     onMoveUp: () -> Unit,
-    onMoveDown: () -> Unit,
-    onDragStart: () -> Unit,
-    onDrag: (Float) -> Unit,
-    onDragEnd: () -> Unit
+    onMoveDown: () -> Unit
 ) {
     val theme = LocalNeonTheme.current
-    Row(
+    val dragAccent = Color(0xFF007AFF)
+
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 12.dp, horizontal = 16.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .padding(horizontal = 8.dp, vertical = 2.dp)
     ) {
-        // Remove button
-        IconButton(onClick = onRemove, modifier = Modifier.size(28.dp)) {
-            Icon(
-                Icons.Default.RemoveCircle,
-                contentDescription = "Remove",
-                tint = Color(0xFFEB5757),
-                modifier = Modifier.size(24.dp)
-            )
-        }
-
-        Spacer(modifier = Modifier.width(12.dp))
-
-        // Thumbnail
-        val exerciseIcon = when (exercise?.equipment?.firstOrNull()) {
-            "Cable", "Plate Loaded" -> Icons.Default.SettingsInputComponent
-            "Bodyweight", "Weighted" -> Icons.AutoMirrored.Filled.DirectionsRun
-            else -> Icons.Default.FitnessCenter
-        }
-        Box(
+        Surface(
             modifier = Modifier
-                .size(48.dp)
-                .background(MaterialTheme.colorScheme.onSurface, CircleShape),
-            contentAlignment = Alignment.Center
+                .fillMaxWidth()
+                .then(rowLongPressModifier),
+            color = if (isDragged) theme.surfaceRaised else MaterialTheme.colorScheme.background,
+            shape = RoundedCornerShape(12.dp),
+            shadowElevation = if (isDragged) 10.dp else 0.dp,
+            border = if (isDragged) BorderStroke(1.5.dp, dragAccent) else null
         ) {
-            Icon(exerciseIcon, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(24.dp))
-        }
-
-        Spacer(modifier = Modifier.width(16.dp))
-
-        // Exercise Name
-        Text(
-            log.exerciseName,
-            color = MaterialTheme.colorScheme.onSurface,
-            fontSize = 17.sp,
-            fontWeight = FontWeight.Normal,
-            modifier = Modifier.weight(1f)
-        )
-
-        // Navigation Controls (Arrows) + Drag Handle (Hamburger)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onMoveUp, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Move Up", tint = theme.inkMuted)
-            }
-            IconButton(onClick = onMoveDown, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Move Down", tint = theme.inkMuted)
-            }
-            
-            Spacer(modifier = Modifier.width(8.dp))
-            
-            // Hamburger Drag Handle - using a Box with pointerInput instead of IconButton to ensure gestures aren't consumed
-            Box(
+            Row(
                 modifier = Modifier
-                    .size(40.dp)
-                    .pointerInput(Unit) {
-                        detectVerticalDragGestures(
-                            onDragStart = { onDragStart() },
-                            onVerticalDrag = { change, dragAmount ->
-                                change.consume()
-                                onDrag(dragAmount)
-                            },
-                            onDragEnd = { onDragEnd() },
-                            onDragCancel = { onDragEnd() }
-                        )
-                    },
-                contentAlignment = Alignment.Center
+                    .fillMaxWidth()
+                    .padding(vertical = 10.dp, horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    Icons.Default.Menu,
-                    contentDescription = "Drag to reorder",
-                    tint = theme.inkMuted.copy(alpha = 0.6f),
-                    modifier = Modifier.size(24.dp)
+                // Remove button
+                IconButton(onClick = onRemove, modifier = Modifier.size(28.dp)) {
+                    Icon(
+                        Icons.Default.RemoveCircle,
+                        contentDescription = "Remove",
+                        tint = Color(0xFFEB5757),
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(12.dp))
+
+                // Thumbnail
+                val exerciseIcon = when (exercise?.equipment?.firstOrNull()) {
+                    "Cable", "Plate Loaded" -> Icons.Default.SettingsInputComponent
+                    "Bodyweight", "Weighted" -> Icons.AutoMirrored.Filled.DirectionsRun
+                    else -> Icons.Default.FitnessCenter
+                }
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .background(MaterialTheme.colorScheme.onSurface, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(exerciseIcon, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(24.dp))
+                }
+
+                Spacer(modifier = Modifier.width(16.dp))
+
+                // Exercise Name
+                Text(
+                    log.exerciseName,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Normal,
+                    modifier = Modifier.weight(1f)
                 )
+
+                // Navigation Controls (Arrows) + Drag Handle
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = onMoveUp,
+                        enabled = canMoveUp,
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.KeyboardArrowUp,
+                            contentDescription = "Move Up",
+                            tint = if (canMoveUp) theme.inkMuted else theme.inkMuted.copy(alpha = 0.25f)
+                        )
+                    }
+                    IconButton(
+                        onClick = onMoveDown,
+                        enabled = canMoveDown,
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.KeyboardArrowDown,
+                            contentDescription = "Move Down",
+                            tint = if (canMoveDown) theme.inkMuted else theme.inkMuted.copy(alpha = 0.25f)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.width(4.dp))
+
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .then(dragHandleModifier),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Default.DragIndicator,
+                            contentDescription = "Drag to reorder ${log.exerciseName}",
+                            tint = if (isDragged) dragAccent else theme.inkMuted.copy(alpha = 0.7f),
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
             }
         }
-
     }
 }
 

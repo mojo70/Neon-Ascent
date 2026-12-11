@@ -85,6 +85,7 @@ data class WorkoutUiState(
     val isReorderingExercises: Boolean = false,
     val newRoutineName: String = "",
     val newRoutineExercises: List<RoutineExercise> = emptyList(),
+    val newRoutineExerciseKeys: List<String> = emptyList(),
     val newRoutineAugments: List<WorkoutAugment> = emptyList(),
 
     // Augment Creation State
@@ -93,6 +94,7 @@ data class WorkoutUiState(
     val newAugmentName: String = "",
     val newAugmentBodyPart: String = "",
     val newAugmentExercises: List<RoutineExercise> = emptyList(),
+    val newAugmentExerciseKeys: List<String> = emptyList(),
 
     val activeSessionError: String? = null,
 
@@ -197,6 +199,8 @@ class WorkoutViewModel @Inject constructor(
 
     private val updateJobs = mutableMapOf<String, kotlinx.coroutines.Job>()
     private val pendingUpdates = mutableMapOf<String, SetLog>()
+    private var persistLogOrderJob: kotlinx.coroutines.Job? = null
+    private var hasPendingLogOrderPersist = false
 
     val exerciseFamilies = _uiState.map { state ->
         val query = state.exerciseSearchQuery.trim()
@@ -619,7 +623,16 @@ class WorkoutViewModel @Inject constructor(
     }
 
     fun startCreateRoutine() {
-        _uiState.update { it.copy(isCreatingRoutine = true, editingRoutineId = null, newRoutineName = "", newRoutineExercises = emptyList()) }
+        _uiState.update {
+            it.copy(
+                isCreatingRoutine = true,
+                editingRoutineId = null,
+                newRoutineName = "",
+                newRoutineExercises = emptyList(),
+                newRoutineExerciseKeys = emptyList(),
+                newRoutineAugments = emptyList()
+            )
+        }
     }
 
     fun editRoutine(routine: WorkoutRoutine) {
@@ -628,6 +641,7 @@ class WorkoutViewModel @Inject constructor(
             editingRoutineId = routine.id,
             newRoutineName = routine.name,
             newRoutineExercises = routine.exercises,
+            newRoutineExerciseKeys = routine.exercises.map { UUID.randomUUID().toString() },
             newRoutineAugments = routine.augments
         ) }
     }
@@ -638,6 +652,7 @@ class WorkoutViewModel @Inject constructor(
             editingAugmentId = augment.id,
             newAugmentName = augment.name,
             newAugmentExercises = augment.exercises,
+            newAugmentExerciseKeys = augment.exercises.map { UUID.randomUUID().toString() },
             newAugmentBodyPart = augment.focusBodyPart
         ) }
     }
@@ -663,35 +678,35 @@ class WorkoutViewModel @Inject constructor(
     }
 
     fun stopReordering() {
+        persistWorkoutLogOrder()
         _uiState.update { it.copy(isReorderingExercises = false) }
     }
 
-    fun moveWorkoutLog(fromIndex: Int, toIndex: Int) {
-        val currentLogs = _uiState.value.logs.toMutableList()
-        if (fromIndex !in currentLogs.indices || toIndex !in currentLogs.indices) return
-        
-        val item = currentLogs.removeAt(fromIndex)
-        currentLogs.add(toIndex, item)
-        
-        _uiState.update { state ->
-            val activeRoutine = state.activeRoutine
-            val updatedRoutine = if (activeRoutine != null) {
-                val exerciseOrder = currentLogs.map { it.first.exerciseId }
-                val reorderedExercises = activeRoutine.exercises.sortedBy { re ->
-                    val idx = exerciseOrder.indexOf(re.exercise.id)
-                    if (idx != -1) idx else Int.MAX_VALUE
-                }
-                activeRoutine.copy(exercises = reorderedExercises)
-            } else null
-
-            state.copy(logs = currentLogs, activeRoutine = updatedRoutine ?: state.activeRoutine)
+    fun moveWorkoutLog(
+        fromIndex: Int,
+        toIndex: Int,
+        persistImmediately: Boolean = true
+    ) {
+        val previousLogs = _uiState.value.logs
+        if (fromIndex == toIndex || fromIndex !in previousLogs.indices || toIndex !in previousLogs.indices) {
+            return
         }
-        
-        // Persist new order
-        viewModelScope.launch {
-            currentLogs.forEachIndexed { index, pair ->
-                repository.updateWorkoutLogOrder(pair.first.id, index)
-            }
+
+        _uiState.update { it.withWorkoutLogMoved(fromIndex, toIndex) }
+        hasPendingLogOrderPersist = true
+
+        if (persistImmediately) {
+            persistWorkoutLogOrder()
+        }
+    }
+
+    fun persistWorkoutLogOrder() {
+        if (!hasPendingLogOrderPersist) return
+        hasPendingLogOrderPersist = false
+        val orderedIds = _uiState.value.logs.map { it.first.id }
+        persistLogOrderJob?.cancel()
+        persistLogOrderJob = viewModelScope.launch {
+            repository.updateWorkoutLogOrders(orderedIds)
         }
     }
 
@@ -708,19 +723,30 @@ class WorkoutViewModel @Inject constructor(
             exercise = exercise,
             sets = listOf(RoutineSet(type = SetType.NORMAL)) // Default with one set
         )
+        val itemKey = UUID.randomUUID().toString()
         if (_uiState.value.isCreatingAugment) {
-            _uiState.update { it.copy(newAugmentExercises = it.newAugmentExercises + routineExercise) }
+            _uiState.update {
+                it.copy(
+                    newAugmentExercises = it.newAugmentExercises + routineExercise,
+                    newAugmentExerciseKeys = it.newAugmentExerciseKeys + itemKey
+                )
+            }
         } else {
-            _uiState.update { it.copy(newRoutineExercises = it.newRoutineExercises + routineExercise) }
+            _uiState.update {
+                it.copy(
+                    newRoutineExercises = it.newRoutineExercises + routineExercise,
+                    newRoutineExerciseKeys = it.newRoutineExerciseKeys + itemKey
+                )
+            }
         }
     }
 
     fun removeExerciseFromNewRoutine(routineExercise: RoutineExercise) {
-        if (_uiState.value.isCreatingAugment) {
-            _uiState.update { it.copy(newAugmentExercises = it.newAugmentExercises - routineExercise) }
-        } else {
-            _uiState.update { it.copy(newRoutineExercises = it.newRoutineExercises - routineExercise) }
-        }
+        _uiState.update { it.withNewRoutineExerciseRemoved(routineExercise) }
+    }
+
+    fun moveExerciseInNewRoutine(fromIndex: Int, toIndex: Int) {
+        _uiState.update { it.withNewRoutineExerciseMoved(fromIndex, toIndex) }
     }
 
     fun updateRoutineExerciseSet(routineExercise: RoutineExercise, setIndex: Int, type: SetType? = null, weight: Float? = null, reps: Int? = null, goalReps: String? = null) {
@@ -818,7 +844,16 @@ class WorkoutViewModel @Inject constructor(
     }
 
     fun startCreateAugment() {
-        _uiState.update { it.copy(isCreatingAugment = true, newAugmentName = "", newAugmentExercises = emptyList(), newAugmentBodyPart = "") }
+        _uiState.update {
+            it.copy(
+                isCreatingAugment = true,
+                editingAugmentId = null,
+                newAugmentName = "",
+                newAugmentExercises = emptyList(),
+                newAugmentExerciseKeys = emptyList(),
+                newAugmentBodyPart = ""
+            )
+        }
     }
 
     fun cancelCreateAugment() {

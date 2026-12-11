@@ -3100,6 +3100,10 @@ class WorkoutRepositoryImpl @Inject constructor(
         workoutDao.updateWorkoutLogOrder(workoutLogId, newOrder)
     }
 
+    override suspend fun updateWorkoutLogOrders(orderedLogIds: List<String>) {
+        workoutDao.updateWorkoutLogOrders(orderedLogIds)
+    }
+
     override suspend fun updateShowGoalReps(workoutLogId: String, show: Boolean) {
         workoutDao.updateShowGoalReps(workoutLogId, show)
     }
