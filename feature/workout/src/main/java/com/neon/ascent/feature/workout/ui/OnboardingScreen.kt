@@ -23,7 +23,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.hilt.navigation.compose.hiltViewModel
+import com.neon.ascent.core.common.LocalNeonTheme
 import com.neon.ascent.core.domain.workout.models.*
+import com.neon.ascent.feature.codex.ui.importer.HeavyImportSheet
+import com.neon.ascent.feature.codex.ui.importer.HeavyImportStep
+import com.neon.ascent.feature.codex.ui.importer.HeavyImportViewModel
+import com.neon.ascent.feature.codex.ui.importer.rememberHeavyCsvPickerLauncher
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
@@ -31,9 +36,38 @@ import java.time.format.DateTimeFormatter
 fun OnboardingScreen(
     onComplete: () -> Unit,
     onPerformScan: () -> Unit,
-    viewModel: OnboardingViewModel = hiltViewModel()
+    viewModel: OnboardingViewModel = hiltViewModel(),
+    heavyImportViewModel: HeavyImportViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val importUiState by heavyImportViewModel.uiState.collectAsState()
+    var lastRecordedImportKey by remember { mutableStateOf<String?>(null) }
+
+    val launchHeavyCsvPicker = rememberHeavyCsvPickerLauncher(
+        onCsvLoaded = { displayName, csvText ->
+            heavyImportViewModel.parseCsvContent(
+                fileName = displayName,
+                csvContent = csvText
+            )
+        },
+        onReadIssue = { message ->
+            heavyImportViewModel.reportFileReadIssue(message)
+        }
+    )
+
+    LaunchedEffect(importUiState.step, importUiState.commitResult) {
+        val result = importUiState.commitResult
+        if (importUiState.step == HeavyImportStep.COMPLETE && result != null && result.importedSessionCount > 0) {
+            val resultKey = "${result.importedSessionIds.joinToString(",")}_${result.importedSetCount}"
+            if (resultKey != lastRecordedImportKey) {
+                lastRecordedImportKey = resultKey
+                viewModel.recordHeavyImportSummary(
+                    importedSessions = result.importedSessionCount,
+                    importedSets = result.importedSetCount
+                )
+            }
+        }
+    }
 
     LaunchedEffect(uiState.isComplete) {
         if (uiState.isComplete) {
@@ -49,7 +83,7 @@ fun OnboardingScreen(
     ) {
         NeuralProgressHeader(
             currentStep = uiState.currentStep,
-            totalSteps = 6,
+            totalSteps = OnboardingUiState.TOTAL_STEPS,
             onBack = { viewModel.prevStep() }
         )
 
@@ -83,6 +117,10 @@ fun OnboardingScreen(
                         onUpdateSchedule = { viewModel.updateSchedule(it) },
                         onToggleApplyToAll = { viewModel.toggleApplyTimeToAll() }
                     )
+                    7 -> StepTrainingHistoryImport(
+                        state = uiState,
+                        onImportCsv = { heavyImportViewModel.openImportSheet() }
+                    )
                 }
             }
         }
@@ -99,6 +137,30 @@ fun OnboardingScreen(
                 routines = uiState.availableRoutines,
                 onDismiss = { viewModel.hideAlternateProtocols() },
                 onSelect = { viewModel.selectProtocol(it) }
+            )
+        }
+
+        if (importUiState.isSheetOpen) {
+            HeavyImportSheet(
+                uiState = importUiState,
+                onPickCsvFile = launchHeavyCsvPicker,
+                onDismiss = { heavyImportViewModel.dismissSheet() },
+                onProceedFromPreview = { heavyImportViewModel.proceedFromPreview() },
+                onOpenResolveUnknowns = { heavyImportViewModel.openResolveUnknowns() },
+                onBackToPreview = { heavyImportViewModel.backToPreview() },
+                onSetExerciseResolution = { normTitle, resolution ->
+                    heavyImportViewModel.setExerciseResolution(normTitle, resolution)
+                },
+                onClearExerciseResolution = { normTitle ->
+                    heavyImportViewModel.clearExerciseResolution(normTitle)
+                },
+                onProceedFromUnknowns = { heavyImportViewModel.proceedFromUnknowns() },
+                onSelectOverlapResolution = { resolution ->
+                    heavyImportViewModel.selectOverlapResolution(resolution)
+                },
+                onConfirmOverlapChoice = { resolution ->
+                    heavyImportViewModel.confirmOverlapChoice(resolution)
+                }
             )
         }
 
@@ -894,10 +956,195 @@ fun AttributeReminderDialog(onDismiss: () -> Unit, onSchedule: (LocalDateTime) -
 }
 
 @Composable
+fun StepTrainingHistoryImport(
+    state: OnboardingUiState,
+    onImportCsv: () -> Unit
+) {
+    val theme = LocalNeonTheme.current
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 24.dp, vertical = 16.dp)
+            .verticalScroll(rememberScrollState())
+    ) {
+        Text(
+            text = "TRAINING HISTORY ARCHIVE",
+            color = theme.ink,
+            fontSize = 24.sp,
+            fontWeight = FontWeight.Black,
+            fontFamily = FontFamily.Monospace
+        )
+        Text(
+            text = "Coming from Hevy or Strong? Bring your past workout logs into Neon Ascent now, or skip and start fresh.",
+            color = theme.inkMuted,
+            fontSize = 13.sp,
+            lineHeight = 19.sp,
+            modifier = Modifier.padding(top = 8.dp, bottom = 24.dp)
+        )
+
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            color = theme.surface,
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(
+                1.dp,
+                if (state.hasImportedHeavyHistory) theme.accent else theme.hairline
+            )
+        ) {
+            Column(modifier = Modifier.padding(18.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = if (state.hasImportedHeavyHistory) {
+                            Icons.Default.CheckCircle
+                        } else {
+                            Icons.Default.UploadFile
+                        },
+                        contentDescription = null,
+                        tint = theme.accent,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Text(
+                        text = if (state.hasImportedHeavyHistory) {
+                            "HISTORY IMPORTED"
+                        } else {
+                            "IMPORT HEVY / STRONG CSV"
+                        },
+                        color = theme.ink,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Black,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                if (state.hasImportedHeavyHistory) {
+                    val sessionsLabel = if (state.importedHeavySessionsCount == 1) "session" else "sessions"
+                    val setsLabel = if (state.importedHeavySetsCount == 1) "set" else "sets"
+                    Text(
+                        text = "${state.importedHeavySessionsCount} $sessionsLabel (${state.importedHeavySetsCount} $setsLabel) added to your archive and tagged HEAVY.",
+                        color = theme.ink,
+                        fontSize = 13.sp,
+                        fontFamily = FontFamily.Monospace,
+                        lineHeight = 19.sp
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Your Arsenal lifts, volume load, and estimated 1RMs are ready.",
+                        color = theme.inkMuted,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp
+                    )
+                } else {
+                    Text(
+                        text = "You'll see a full preview of your date range, sessions, and lifts before anything is written. Unfamiliar movements can be mapped to Arsenal or saved as slotted customs.",
+                        color = theme.inkMuted,
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = theme.surfaceRaised,
+                    shape = RoundedCornerShape(6.dp),
+                    border = BorderStroke(1.dp, theme.hairline)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Info,
+                            contentDescription = null,
+                            tint = theme.inkMuted,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Hevy / Strong exports do not preserve rest-pause or cluster structure. Imported sets are tagged HEAVY without invented RPE/RIR or cluster indices.",
+                            color = theme.inkMuted,
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                Button(
+                    onClick = onImportCsv,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                    shape = RoundedCornerShape(6.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = theme.accent,
+                        contentColor = theme.canvas
+                    )
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.UploadFile,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (state.hasImportedHeavyHistory) {
+                            "IMPORT ANOTHER CSV"
+                        } else {
+                            "IMPORT HEVY / STRONG CSV"
+                        },
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        Text(
+            text = "Optional — you can also import anytime later from Codex → OPS LOG.",
+            color = theme.inkMuted,
+            fontSize = 11.sp,
+            fontFamily = FontFamily.Monospace,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
+@Composable
 fun OnboardingBottomBar(uiState: OnboardingUiState, onNext: () -> Unit) {
+    val theme = LocalNeonTheme.current
+    val buttonLabel = when {
+        uiState.currentStep < OnboardingUiState.TOTAL_STEPS -> "PROCEED"
+        uiState.hasImportedHeavyHistory -> "INITIALIZE UPLINK"
+        else -> "SKIP & INITIALIZE UPLINK"
+    }
     Box(modifier = Modifier.fillMaxWidth().padding(24.dp).navigationBarsPadding()) {
-        Button(onClick = onNext, modifier = Modifier.fillMaxWidth().height(56.dp), colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary), shape = RoundedCornerShape(12.dp)) {
-            Text(if (uiState.currentStep == 6) "INITIALIZE UPLINK" else "PROCEED", color = Color.Black, fontWeight = FontWeight.Black)
+        Button(
+            onClick = onNext,
+            modifier = Modifier.fillMaxWidth().height(56.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = theme.accent,
+                contentColor = theme.canvas
+            ),
+            shape = RoundedCornerShape(12.dp)
+        ) {
+            Text(
+                text = buttonLabel,
+                fontWeight = FontWeight.Black,
+                fontFamily = FontFamily.Monospace
+            )
         }
     }
 }

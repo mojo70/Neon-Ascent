@@ -34,8 +34,17 @@ data class OnboardingUiState(
     val isManualSelection: Boolean = false,
     val showAlternateProtocols: Boolean = false,
     val showReminderDialog: Boolean = false,
-    val applyTimeToAll: Boolean = true
-)
+    val applyTimeToAll: Boolean = true,
+    val importedHeavySessionsCount: Int = 0,
+    val importedHeavySetsCount: Int = 0
+) {
+    val hasImportedHeavyHistory: Boolean
+        get() = importedHeavySessionsCount > 0
+
+    companion object {
+        const val TOTAL_STEPS = 7
+    }
+}
 
 @HiltViewModel
 class OnboardingViewModel @Inject constructor(
@@ -105,13 +114,23 @@ class OnboardingViewModel @Inject constructor(
 
     fun nextStep() {
         val current = _uiState.value.currentStep
-        if (current < 6) {
+        if (current < OnboardingUiState.TOTAL_STEPS) {
             _uiState.update { it.copy(currentStep = current + 1) }
             if (current + 1 == 5) {
                 generateRecommendation()
             }
         } else {
             completeOnboarding()
+        }
+    }
+
+    fun recordHeavyImportSummary(importedSessions: Int, importedSets: Int) {
+        if (importedSessions <= 0) return
+        _uiState.update { state ->
+            state.copy(
+                importedHeavySessionsCount = state.importedHeavySessionsCount + importedSessions,
+                importedHeavySetsCount = state.importedHeavySetsCount + importedSets
+            )
         }
     }
 
