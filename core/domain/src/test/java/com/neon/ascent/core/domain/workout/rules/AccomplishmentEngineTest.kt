@@ -47,4 +47,84 @@ class AccomplishmentEngineTest {
         val e1rmTotal = AccomplishmentEngine.calculateEstimatedOneRepMax(265f, 10)
         assertEquals(353.3333f, e1rmTotal, 0.01f)
     }
+
+    @Test
+    fun `evaluateAccomplishments ignores stretch hold durations and partial sets for e1RM`() {
+        val completedSets = listOf(
+            SetLog(
+                id = "set_1",
+                workoutLogId = "log_1",
+                reps = 5,
+                weight = 330f,
+                isCompleted = true,
+                type = SetType.NORMAL
+            ),
+            SetLog(
+                id = "set_partial",
+                workoutLogId = "log_1",
+                reps = 3,
+                weight = 330f,
+                isCompleted = true,
+                type = SetType.PARTIAL,
+                isLengthenedPartial = true
+            ),
+            SetLog(
+                id = "set_stretch",
+                workoutLogId = "log_1",
+                reps = 45, // 45 seconds hold duration
+                weight = 330f,
+                isCompleted = true,
+                type = SetType.STRETCH,
+                isLoadedStretch = true,
+                stretchDurationSeconds = 45
+            )
+        )
+
+        val accomplishments = AccomplishmentEngine.evaluateAccomplishments(
+            exerciseId = "rdl_barbell",
+            currentAccomplishments = null,
+            completedSets = completedSets,
+            sessionDate = Instant.now()
+        )
+
+        // Expected e1RM from 5 reps @ 330 lbs = 330 * (1 + 5/30) = 385 lbs
+        // If 45s stretch hold was evaluated as 45 reps, e1RM would be 825 lbs
+        assertEquals(385f, accomplishments.maxEstimatedOneRepMax, 0.01f)
+        assertEquals(330f, accomplishments.maxOneRepMaxWeight, 0.01f)
+        assertEquals(5, accomplishments.maxOneRepMaxReps)
+    }
+
+    @Test
+    fun `evaluateAccomplishments excludes stretch hold durations from session volume`() {
+        val completedSets = listOf(
+            SetLog(
+                id = "set_1",
+                workoutLogId = "log_1",
+                reps = 5,
+                weight = 330f,
+                isCompleted = true,
+                type = SetType.NORMAL
+            ),
+            SetLog(
+                id = "set_stretch",
+                workoutLogId = "log_1",
+                reps = 45, // 45 seconds hold duration
+                weight = 330f,
+                isCompleted = true,
+                type = SetType.STRETCH,
+                isLoadedStretch = true,
+                stretchDurationSeconds = 45
+            )
+        )
+
+        val accomplishments = AccomplishmentEngine.evaluateAccomplishments(
+            exerciseId = "rdl_barbell",
+            currentAccomplishments = null,
+            completedSets = completedSets,
+            sessionDate = Instant.now()
+        )
+
+        // Expected session volume = 5 reps * 330 lbs = 1650 lbs (excluding 45s * 330 lbs stretch hold)
+        assertEquals(1650f, accomplishments.maxSessionVolume, 0.01f)
+    }
 }

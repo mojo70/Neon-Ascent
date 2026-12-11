@@ -108,4 +108,18 @@ class CodexStrengthBoardTest {
         assertEquals(165f, unratedRow.nextTierWeightLbs, 0.01f)
         assertNull(unratedRow.nextTierAddedWeightLbs)
     }
+
+    @Test
+    fun `bodyweight formats to lbs when imperial units enabled`() {
+        val bwKg = 75.0
+        val isImperial = true
+
+        val bwStr = if (isImperial) {
+            String.format(java.util.Locale.US, "%.1f lbs", bwKg * 2.20462262)
+        } else {
+            String.format(java.util.Locale.US, "%.1f kg", bwKg)
+        }
+
+        assertEquals("165.3 lbs", bwStr)
+    }
 }

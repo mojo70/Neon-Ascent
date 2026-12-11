@@ -30,8 +30,12 @@ object AccomplishmentEngine {
         val validSets = completedSets.filter { it.isCompleted && it.reps > 0 && it.weight >= 0f }
         if (validSets.isEmpty()) return base
 
-        // 1. Session Volume (working sets and non-warmup sets primarily, or all completed sets)
-        val sessionVolume = validSets.filter { it.type != SetType.WARMUP }.sumOf { (it.weight * it.reps).toDouble() }.toFloat()
+        // 1. Session Volume (working sets excluding warmups and isometric stretch holds)
+        val sessionVolume = validSets
+            .filter { it.type != SetType.WARMUP && it.type != SetType.STRETCH && !it.isLoadedStretch }
+            .sumOf { (it.weight * it.reps).toDouble() }
+            .toFloat()
+
         if (sessionVolume > base.maxSessionVolume) {
             base = base.copy(
                 maxSessionVolume = sessionVolume,
@@ -39,9 +43,15 @@ object AccomplishmentEngine {
             )
         }
 
-        // 2. Heaviest Weight & Max Reps at top weights
+        // 2. Heaviest Weight & Max Reps at top weights (evaluated only on full-range working sets)
         validSets.forEach { set ->
-            if (set.type != SetType.WARMUP) {
+            val isFullWorkingSet = set.type != SetType.WARMUP &&
+                    set.type != SetType.STRETCH &&
+                    set.type != SetType.PARTIAL &&
+                    !set.isLoadedStretch &&
+                    !set.isLengthenedPartial
+
+            if (isFullWorkingSet) {
                 // Heaviest weight
                 if (set.weight > base.heaviestWeight) {
                     base = base.copy(

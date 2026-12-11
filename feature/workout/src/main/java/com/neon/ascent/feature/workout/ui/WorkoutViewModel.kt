@@ -2836,9 +2836,9 @@ class WorkoutViewModel @Inject constructor(
                         var isAutoInc = false
                         var autoIncReason: String? = null
 
-                        if (routineSet.type == SetType.REST_PAUSE || routineSet.type == SetType.NORMAL || routineSet.type == SetType.FAILURE) {
+                        if (routineSet.type == SetType.REST_PAUSE || routineSet.type == SetType.NORMAL || routineSet.type == SetType.FAILURE || routineSet.type == SetType.PARTIAL || routineSet.type == SetType.STRETCH) {
                             setWeight = if (targetWorkingWeight > 0f) targetWorkingWeight else setWeight
-                            if (prevWorkingWeight > 0f && setWeight > prevWorkingWeight) {
+                            if (prevWorkingWeight > 0f && setWeight > prevWorkingWeight && routineSet.type != SetType.PARTIAL && routineSet.type != SetType.STRETCH) {
                                 isAutoInc = true
                                 autoIncReason = "Auto-incremented from ${prevWorkingWeight.toInt()} lbs to ${setWeight.toInt()} lbs due to hitting max rep goal"
                             }
@@ -4308,10 +4308,12 @@ class WorkoutViewModel @Inject constructor(
             // Save Loaded Stretch log
             val logId = _uiState.value.activeCyberCrappLogId
             if (logId != null) {
+                val existingSets = _uiState.value.logs.find { it.first.id == logId }?.second.orEmpty()
+                val workingWeight = existingSets.lastOrNull { it.weight > 0f }?.weight ?: 0f
                 val stretchSet = SetLog(
                     id = UUID.randomUUID().toString(),
                     workoutLogId = logId,
-                    weight = 0f,
+                    weight = workingWeight,
                     reps = calculateStretchDuration(),
                     type = SetType.STRETCH,
                     isLoadedStretch = true,
@@ -4350,10 +4352,12 @@ class WorkoutViewModel @Inject constructor(
         // Save Loaded Stretch log with actual elapsed or standard stretch duration
         val logId = _uiState.value.activeCyberCrappLogId
         if (logId != null) {
+            val existingSets = _uiState.value.logs.find { it.first.id == logId }?.second.orEmpty()
+            val workingWeight = existingSets.lastOrNull { it.weight > 0f }?.weight ?: 0f
             val stretchSet = SetLog(
                 id = UUID.randomUUID().toString(),
                 workoutLogId = logId,
-                weight = 0f,
+                weight = workingWeight,
                 reps = calculateStretchDuration(),
                 type = SetType.STRETCH,
                 isLoadedStretch = true,
@@ -4393,10 +4397,12 @@ class WorkoutViewModel @Inject constructor(
         
         viewModelScope.launch {
             if (logId != null) {
+                val existingSets = _uiState.value.logs.find { it.first.id == logId }?.second.orEmpty()
+                val workingWeight = existingSets.lastOrNull { it.weight > 0f }?.weight ?: 0f
                 val partialSet = SetLog(
                     id = UUID.randomUUID().toString(),
                     workoutLogId = logId,
-                    weight = 0f,
+                    weight = workingWeight,
                     reps = partialReps,
                     type = SetType.PARTIAL,
                     isLengthenedPartial = true,

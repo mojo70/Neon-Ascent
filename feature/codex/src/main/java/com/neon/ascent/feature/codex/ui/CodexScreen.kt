@@ -432,10 +432,12 @@ fun OpsLogWing(
 
         Spacer(modifier = Modifier.height(24.dp))
 
+        val isImperial = uiState.userProfile?.unitSystem == UnitSystem.IMPERIAL
         // Strength Board
         SectionHeader("STRENGTH_BOARD")
         StrengthBoardCard(
             boardState = uiState.strengthBoard,
+            isImperial = isImperial,
             onToggleProgressPercentage = onToggleStrengthProgressPercentage
         )
 
@@ -1072,7 +1074,9 @@ fun VitalsWing(
                 if (uiState.vitalsType == VitalsType.BODY_MEASUREMENTS) {
                     val summaries = uiState.bodyPartMeasurements.map { section ->
                         val lastVal = section.data.last().value
-                        val lastStr = String.format(Locale.US, "%.1f CM", lastVal)
+                        val displayVal = if (isImperial) lastVal * 0.393700787 else lastVal
+                        val unitStr = if (isImperial) "IN" else "CM"
+                        val lastStr = String.format(Locale.US, "%.1f %s", displayVal, unitStr)
                         "${section.displayName}: $lastStr"
                     }.joinToString(" // ")
                     val statsSummary = "BODY_MEASUREMENTS: $summaries"
@@ -1086,9 +1090,9 @@ fun VitalsWing(
                     val minPt = uiState.vitalsData.minOf { it.value }
                     val maxPt = uiState.vitalsData.maxOf { it.value }
                     
-                    val lastStr = formatHeaderValue(lastPt, uiState.vitalsType)
-                    val minStr = formatHeaderValue(minPt, uiState.vitalsType)
-                    val maxStr = formatHeaderValue(maxPt, uiState.vitalsType)
+                    val lastStr = formatHeaderValue(lastPt, uiState.vitalsType, isImperial)
+                    val minStr = formatHeaderValue(minPt, uiState.vitalsType, isImperial)
+                    val maxStr = formatHeaderValue(maxPt, uiState.vitalsType, isImperial)
                     
                     val statsSummary = "${uiState.vitalsType.name}: LATEST $lastStr // 30D RANGE: $minStr - $maxStr"
                     if (cleanInsight.isNotBlank()) {
@@ -3484,7 +3488,10 @@ fun FuelEmptyState() {
 }
 
 @Composable
-fun FuelChart(history: List<com.neon.ascent.core.domain.workout.models.FuelSnapshot>) {
+fun FuelChart(
+    history: List<com.neon.ascent.core.domain.workout.models.FuelSnapshot>,
+    isImperial: Boolean = false
+) {
     val data = history.sortedBy { it.timestamp }
     val primaryColor = MaterialTheme.colorScheme.primary
     Column {
@@ -3546,8 +3553,13 @@ fun FuelChart(history: List<com.neon.ascent.core.domain.workout.models.FuelSnaps
         
         // Latest Metrics
         val latest = data.last()
+        val weightStr = if (isImperial) {
+            String.format(Locale.US, "%.1f lbs", latest.weightKg * 2.20462262f)
+        } else {
+            String.format(Locale.US, "%.1f kg", latest.weightKg)
+        }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FuelMetric("WEIGHT", "${latest.weightKg}kg", MaterialTheme.colorScheme.primary, Modifier.weight(1f))
+            FuelMetric("WEIGHT", weightStr, MaterialTheme.colorScheme.primary, Modifier.weight(1f))
             FuelMetric("TDEE", "${latest.tdee}", Color(0xFF00CCFF), Modifier.weight(1f))
             FuelMetric("PROTEIN", "${latest.protein}g", Color(0xFFFF006E), Modifier.weight(1f))
         }
@@ -4149,8 +4161,15 @@ fun SessionHeatmap(
 @Composable
 fun StrengthBoardCard(
     boardState: StrengthBoardState,
+    isImperial: Boolean = false,
     onToggleProgressPercentage: () -> Unit = {}
 ) {
+    val bwStr = if (isImperial) {
+        String.format(Locale.US, "%.1f lbs", boardState.bodyWeightKg * 2.20462262)
+    } else {
+        String.format(Locale.US, "%.1f kg", boardState.bodyWeightKg)
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -4173,7 +4192,7 @@ fun StrengthBoardCard(
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = "BW: ${String.format(Locale.US, "%.1f kg", boardState.bodyWeightKg)} · ${boardState.userSex}",
+                    text = "BW: $bwStr · ${boardState.userSex}",
                     color = Color.Gray,
                     fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace
