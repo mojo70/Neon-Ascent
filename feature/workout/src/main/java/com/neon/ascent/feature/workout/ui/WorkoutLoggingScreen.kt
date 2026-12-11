@@ -267,6 +267,7 @@ fun WorkoutLoggingScreen(
                             onBack = onBack,
                             onShowArchive = { onViewInCodex("") },
                             onStartProtocol = { protocol, deload -> viewModel.startSession(protocol, deload) },
+                            onStartEmptyWorkout = { viewModel.startEmptyWorkout() },
                             onStartRoutine = { routine, deload -> viewModel.handleRoutineSelection(routine, deload) },
                             onStartSoloActivation = { viewModel.startIndependentAugmentSession(it) },
                             onActivateAugment = { showAugmentScheduleDialogFor = it },
@@ -762,6 +763,117 @@ fun OperationalStatusBanner(
     }
 }
 
+@Composable
+private fun FocusEmptyWorkoutState(
+    onAddExercise: () -> Unit,
+    onAddAugment: () -> Unit
+) {
+    val theme = LocalNeonTheme.current
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            color = theme.surfaceRaised,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, theme.hairline)
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Icon(
+                    imageVector = Icons.Default.FitnessCenter,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(36.dp)
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = "EMPTY WORKOUT",
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Black,
+                    fontFamily = FontFamily.Monospace,
+                    letterSpacing = 2.sp
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Build this session as you go. Add exercises or inject an augment to start logging.",
+                    color = theme.inkMuted,
+                    fontSize = 13.sp,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(20.dp))
+                Button(
+                    onClick = onAddExercise,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = null,
+                        tint = theme.canvas,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "ADD EXERCISE",
+                        color = theme.canvas,
+                        fontWeight = FontWeight.Black,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 13.sp
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = onAddAugment,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f))
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Bolt,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "ADD AUGMENT",
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Black,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 13.sp
+                    )
+                }
+            }
+        }
+    }
+}
+
+internal fun resolveFocusSelectedIndex(
+    currentIndex: Int,
+    pendingTargetIndex: Int?,
+    logCount: Int
+): Pair<Int, Int?> {
+    if (logCount <= 0) return 0 to null
+    val lastIndex = logCount - 1
+    if (pendingTargetIndex != null && logCount > pendingTargetIndex) {
+        return pendingTargetIndex.coerceIn(0, lastIndex) to null
+    }
+    return currentIndex.coerceIn(0, lastIndex) to pendingTargetIndex
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FocusWorkoutContent(
@@ -771,9 +883,32 @@ fun FocusWorkoutContent(
     onViewInCodex: (String) -> Unit
 ) {
     val theme = LocalNeonTheme.current
-    if (uiState.logs.isEmpty()) return
+    var selectedIndex by remember(uiState.session?.id) { mutableIntStateOf(0) }
+    var pendingTargetIndex by remember(uiState.session?.id) { mutableStateOf<Int?>(null) }
+    var showExercisePicker by remember { mutableStateOf(false) }
+    var showAugmentPicker by remember { mutableStateOf(false) }
+    var exerciseToReplace by remember { mutableStateOf<WorkoutLog?>(null) }
+    val exerciseFamilies by viewModel.exerciseFamilies.collectAsState()
 
-    var selectedIndex by remember(uiState.logs.size) { mutableIntStateOf(0) }
+    LaunchedEffect(uiState.logs.size) {
+        val (resolvedIndex, remainingTarget) = resolveFocusSelectedIndex(
+            currentIndex = selectedIndex,
+            pendingTargetIndex = pendingTargetIndex,
+            logCount = uiState.logs.size
+        )
+        selectedIndex = resolvedIndex
+        pendingTargetIndex = remainingTarget
+    }
+
+    if (uiState.logs.isEmpty()) {
+        FocusEmptyWorkoutState(
+            onAddExercise = {
+                exerciseToReplace = null
+                showExercisePicker = true
+            },
+            onAddAugment = { showAugmentPicker = true }
+        )
+    } else {
     val safeIndex = selectedIndex.coerceIn(0, uiState.logs.lastIndex)
     val (log, sets) = uiState.logs[safeIndex]
 
@@ -783,11 +918,8 @@ fun FocusWorkoutContent(
     var showExerciseSelectSheet by remember { mutableStateOf(false) }
     var showSetTypeSelector by remember { mutableStateOf<SetLog?>(null) }
     var showClusterDialogFor by remember { mutableStateOf<List<SetLog>?>(null) }
-    var showExercisePicker by remember { mutableStateOf(false) }
-    var exerciseToReplace by remember { mutableStateOf<WorkoutLog?>(null) }
     var showActionMenuForLog by remember { mutableStateOf<WorkoutLog?>(null) }
     var showSupersetMenuForLog by remember { mutableStateOf<WorkoutLog?>(null) }
-    val exerciseFamilies by viewModel.exerciseFamilies.collectAsState()
 
     val exercise = remember(uiState.availableExercises, log.exerciseId) {
         uiState.availableExercises.find { it.id == log.exerciseId }
@@ -1174,24 +1306,38 @@ fun FocusWorkoutContent(
                     }
                 }
 
+                Button(
+                    onClick = {
+                        showExerciseSelectSheet = false
+                        exerciseToReplace = null
+                        showExercisePicker = true
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 16.dp)
+                        .height(44.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                ) {
+                    Text("+ ADD EXERCISE", color = theme.canvas, fontWeight = FontWeight.Black, fontSize = 12.sp)
+                }
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 16.dp),
+                        .padding(top = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Button(
+                    OutlinedButton(
                         onClick = {
                             showExerciseSelectSheet = false
-                            exerciseToReplace = null
-                            showExercisePicker = true
+                            showAugmentPicker = true
                         },
                         modifier = Modifier
                             .weight(1f)
                             .height(44.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
                     ) {
-                        Text("+ ADD EXERCISE", color = Color.Black, fontWeight = FontWeight.Black, fontSize = 12.sp)
+                        Text("⚡ AUGMENT", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Black, fontSize = 12.sp)
                     }
 
                     OutlinedButton(
@@ -1271,6 +1417,19 @@ fun FocusWorkoutContent(
         )
     }
 
+    if (showSupersetMenuForLog != null) {
+        SupersetSelectionMenu(
+            sourceLog = showSupersetMenuForLog!!,
+            allLogs = uiState.logs.map { it.first },
+            onLogSelected = { targetLog: WorkoutLog ->
+                viewModel.createSuperset(showSupersetMenuForLog!!, targetLog)
+                showSupersetMenuForLog = null
+            },
+            onDismiss = { showSupersetMenuForLog = null }
+        )
+    }
+    }
+
     if (showExercisePicker) {
         Dialog(onDismissRequest = { showExercisePicker = false }) {
             Surface(
@@ -1287,8 +1446,8 @@ fun FocusWorkoutContent(
                             viewModel.replaceWorkoutLog(exerciseToReplace!!, selectedExercise)
                             exerciseToReplace = null
                         } else {
+                            pendingTargetIndex = uiState.logs.size
                             viewModel.selectExercise(selectedExercise)
-                            selectedIndex = (uiState.logs.size - 1).coerceAtLeast(0)
                         }
                         showExercisePicker = false
                     },
@@ -1301,6 +1460,26 @@ fun FocusWorkoutContent(
                         showExercisePicker = false
                         exerciseToReplace = null
                     }
+                )
+            }
+        }
+    }
+
+    if (showAugmentPicker) {
+        Dialog(onDismissRequest = { showAugmentPicker = false }) {
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = MaterialTheme.colorScheme.onPrimary
+            ) {
+                AugmentPicker(
+                    myAugments = uiState.augments,
+                    libraryAugments = uiState.exploreAugments,
+                    onSelect = { augment ->
+                        pendingTargetIndex = uiState.logs.size
+                        viewModel.injectAugment(augment)
+                        showAugmentPicker = false
+                    },
+                    onDismiss = { showAugmentPicker = false }
                 )
             }
         }
@@ -1749,6 +1928,7 @@ fun WorkoutIntakeScreen(
     onBack: () -> Unit,
     onShowArchive: () -> Unit,
     onStartProtocol: (WorkoutProtocol, Boolean) -> Unit,
+    onStartEmptyWorkout: () -> Unit = { onStartProtocol(WorkoutProtocol.GENERAL, false) },
     onStartRoutine: (WorkoutRoutine, Boolean) -> Unit,
     onStartSoloActivation: (AugmentActivation) -> Unit,
     onActivateAugment: (WorkoutAugment) -> Unit,
@@ -1876,7 +2056,7 @@ fun WorkoutIntakeScreen(
 
         // Start Empty Workout Button
         Button(
-            onClick = { onStartProtocol(WorkoutProtocol.GENERAL, false) },
+            onClick = onStartEmptyWorkout,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(56.dp),

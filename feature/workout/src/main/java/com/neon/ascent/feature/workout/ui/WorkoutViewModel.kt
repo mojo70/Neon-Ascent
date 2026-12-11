@@ -159,6 +159,26 @@ data class WorkoutUiState(
     val activeDeloadWindow: DeloadWindow? = null
 )
 
+internal fun createEmptyWorkoutSession(sessionId: String = UUID.randomUUID().toString()): WorkoutSession =
+    WorkoutSession(
+        id = sessionId,
+        protocol = WorkoutProtocol.GENERAL,
+        isDeload = false
+    )
+
+internal fun WorkoutUiState.withEmptyWorkoutStarted(session: WorkoutSession): WorkoutUiState =
+    copy(
+        session = session,
+        activeRoutine = null,
+        logs = emptyList(),
+        isLoading = false,
+        currentUiMode = ProtocolUiMode.LINEAR,
+        workoutDurationSeconds = 0,
+        isPaused = false,
+        previousLogs = emptyMap(),
+        workoutPhase = RestPausePhase.NOT_ACTIVE
+    )
+
 @HiltViewModel
 class WorkoutViewModel @Inject constructor(
     private val repository: WorkoutRepository,
@@ -1764,6 +1784,29 @@ class WorkoutViewModel @Inject constructor(
         activeSessionController.startDurationTimer(initialDurationSeconds)
     }
 
+    fun startEmptyWorkout() {
+        if (_uiState.value.session != null) {
+            _uiState.update { it.copy(activeSessionError = "A workout session is already in progress. Please finish or discard it before starting a new one.") }
+            return
+        }
+
+        val session = createEmptyWorkoutSession()
+        _uiState.update { it.withEmptyWorkoutStarted(session) }
+        activeSessionController.setWorkoutPhase(RestPausePhase.NOT_ACTIVE)
+
+        sessionJob?.cancel()
+        sessionJob = viewModelScope.launch {
+            repository.saveSession(session)
+            startWorkoutTimer()
+            repository.getLogsForSession(session.id).collect { logs ->
+                _uiState.update { it.copy(logs = logs, isLoading = false) }
+                logs.forEach { (log, _) ->
+                    loadPreviousData(log.exerciseId)
+                }
+            }
+        }
+    }
+
     fun startSession(protocol: WorkoutProtocol, isDeload: Boolean = false) {
         if (_uiState.value.session != null) {
             _uiState.update { it.copy(activeSessionError = "A workout session is already in progress. Please finish or discard it before starting a new one.") }
@@ -1793,9 +1836,13 @@ class WorkoutViewModel @Inject constructor(
                     isDeload = effectiveIsDeload
                 )
                 val initialPhase = if (protocol == WorkoutProtocol.CYBER_CRAPP && !effectiveIsDeload) RestPausePhase.MINI_SET_1 else RestPausePhase.NOT_ACTIVE
+                val uiMode = if (protocol == WorkoutProtocol.CYBER_CRAPP && !effectiveIsDeload) ProtocolUiMode.CLUSTER else ProtocolUiMode.LINEAR
                 _uiState.update { it.copy(
                     session = session, 
-                    isLoading = true, 
+                    activeRoutine = null,
+                    logs = emptyList(),
+                    isLoading = true,
+                    currentUiMode = uiMode,
                     workoutDurationSeconds = 0, 
                     isPaused = false,
                     previousLogs = emptyMap(),
@@ -3120,6 +3167,16 @@ class WorkoutViewModel @Inject constructor(
                     )
                     repository.saveSetLog(clusterSet)
                 }
+            } else {
+                val starterSet = SetLog(
+                    id = UUID.randomUUID().toString(),
+                    workoutLogId = workoutLog.id,
+                    weight = 0f,
+                    reps = 0,
+                    type = SetType.NORMAL,
+                    timestamp = java.time.Instant.now()
+                )
+                repository.saveSetLog(starterSet)
             }
         }
     }
