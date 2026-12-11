@@ -26,6 +26,7 @@ class WorkoutPreferencesDataStore @Inject constructor(
         val WORKOUT_LAYOUT_MODE = stringPreferencesKey("workoutLayoutMode")
         val USE_CUSTOM_NUMPAD_FOCUS_MODE = booleanPreferencesKey("useCustomNumpadFocusMode")
         val CYBER_CRAPP_ROTATION_MODE = stringPreferencesKey("cyberCrappRotationMode")
+        val PREFER_NATIVE_OVER_HEAVY = booleanPreferencesKey("preferNativeOverHeavy")
     }
 
     private val dataStore = context.workoutDataStore
@@ -60,6 +61,10 @@ class WorkoutPreferencesDataStore @Inject constructor(
         prefs[Keys.USE_CUSTOM_NUMPAD_FOCUS_MODE] ?: false
     }
 
+    val preferNativeOverHeavy: Flow<Boolean> = dataStore.data.map { prefs ->
+        prefs[Keys.PREFER_NATIVE_OVER_HEAVY] ?: true
+    }
+
     suspend fun setWorkoutLayoutMode(mode: WorkoutLayoutMode) {
         dataStore.edit { prefs ->
             prefs[Keys.WORKOUT_LAYOUT_MODE] = mode.name
@@ -75,6 +80,12 @@ class WorkoutPreferencesDataStore @Inject constructor(
     suspend fun setCyberCrappRotationMode(mode: CyberCrappRotationMode) {
         dataStore.edit { prefs ->
             prefs[Keys.CYBER_CRAPP_ROTATION_MODE] = mode.name
+        }
+    }
+
+    suspend fun setPreferNativeOverHeavy(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[Keys.PREFER_NATIVE_OVER_HEAVY] = enabled
         }
     }
 }

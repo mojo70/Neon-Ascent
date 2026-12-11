@@ -275,8 +275,53 @@ class FullDataBackupRepositoryImplTest {
         override fun getAllRoutineSets(): Flow<List<RoutineSetEntity>> = flowOf(routineSets.toList())
         override fun getAllRoutineAugmentCrossRefs(): Flow<List<RoutineAugmentCrossRef>> = flowOf(routineAugmentCrossRefs.toList())
         override fun getAllAugmentExerciseCrossRefs(): Flow<List<AugmentExerciseCrossRef>> = flowOf(augmentExerciseCrossRefs.toList())
+        val heavyMappings = mutableMapOf<String, HeavyExerciseMappingEntity>()
+
         override fun getAllAugmentSets(): Flow<List<AugmentSetEntity>> = flowOf(augmentSets.toList())
         override fun getAllAugmentActivations(): Flow<List<AugmentActivationEntity>> = flowOf(augmentActivations.values.toList())
+
+        override suspend fun upsertSessions(sessions: List<WorkoutSessionEntity>) {
+            sessions.forEach { this.sessions[it.id] = it }
+        }
+
+        override suspend fun deleteSessionsByIds(sessionIds: List<String>) {
+            sessionIds.forEach { sid ->
+                sessions.remove(sid)
+                val removedLogIds = logs.values.filter { it.sessionId == sid }.map { it.id }
+                removedLogIds.forEach { lid ->
+                    logs.remove(lid)
+                    sets.entries.removeAll { it.value.workoutLogId == lid }
+                }
+            }
+        }
+
+        override suspend fun getExistingHeavySessionIds(sessionIds: List<String>): List<String> {
+            return sessionIds.filter { id -> sessions[id]?.source == "HEAVY" }
+        }
+
+        override suspend fun getAllHeavyExerciseMappings(): List<HeavyExerciseMappingEntity> {
+            return heavyMappings.values.toList()
+        }
+
+        override suspend fun upsertHeavyExerciseMappings(mappings: List<HeavyExerciseMappingEntity>) {
+            mappings.forEach { heavyMappings[it.normalizedTitle] = it }
+        }
+
+        override suspend fun commitHeavyImport(
+            customExercises: List<ExerciseDefinitionEntity>,
+            mappings: List<HeavyExerciseMappingEntity>,
+            sessionIdsToDelete: List<String>,
+            sessions: List<WorkoutSessionEntity>,
+            logs: List<WorkoutLogEntity>,
+            sets: List<SetLogEntity>
+        ) {
+            customExercises.forEach { insertExerciseDefinition(it) }
+            upsertHeavyExerciseMappings(mappings)
+            deleteSessionsByIds(sessionIdsToDelete)
+            upsertSessions(sessions)
+            upsertWorkoutLogs(logs)
+            upsertSetLogs(sets)
+        }
     }
 
     private class FakeBiomarkerDao : BiomarkerDao {
@@ -1072,7 +1117,7 @@ class FullDataBackupRepositoryImplTest {
 
         // Export payload
         val exportedJson = repository.exportBackupJson(BackupScope())
-        assertTrue(exportedJson.contains("\"version\": 13"))
+        assertTrue(exportedJson.contains("\"version\": 14"))
         assertTrue(exportedJson.contains("\"settingsPayload\""))
         assertTrue(exportedJson.contains("\"operativeProfile\""))
         assertTrue(exportedJson.contains("V_Test"))
@@ -1153,7 +1198,7 @@ class FullDataBackupRepositoryImplTest {
         val json = repository.exportBackupJson(BackupScope())
         assertTrue("JSON should contain goalsPayload", json.contains("goalsPayload"))
         assertTrue("JSON should contain selfMapPayload", json.contains("selfMapPayload"))
-        assertTrue("JSON should contain version 11", json.contains("\"version\": 13"))
+        assertTrue("JSON should contain version 14", json.contains("\"version\": 14"))
 
         // Reset fake DAOs to test restore
         ascensionDao.directives.clear()
@@ -1554,7 +1599,7 @@ class FullDataBackupRepositoryImplTest {
         coreDatabase.fakeLibraryDao.insertHighlight(highlight)
 
         val exportedJson = repository.exportBackupJson(BackupScope())
-        assertTrue("JSON should contain version 11", exportedJson.contains("\"version\": 13"))
+        assertTrue("JSON should contain version 14", exportedJson.contains("\"version\": 14"))
         assertTrue("JSON should contain ritesPayload", exportedJson.contains("ritesPayload"))
         assertTrue("JSON should contain libraryPayload", exportedJson.contains("libraryPayload"))
         assertTrue("JSON should contain preferencesPayload", exportedJson.contains("preferencesPayload"))
@@ -1780,7 +1825,7 @@ class FullDataBackupRepositoryImplTest {
 
         // Act - export payload v11
         val exportedJson = repository.exportBackupJson(BackupScope())
-        assertTrue("JSON should contain version 11", exportedJson.contains("\"version\": 13"))
+        assertTrue("JSON should contain version 14", exportedJson.contains("\"version\": 14"))
         assertTrue("JSON should contain chronicle entry", exportedJson.contains("Daily Origin Day Card reflection note for backup v6"))
         assertTrue("JSON should contain dayLinks or localDate", exportedJson.contains("2026-10-23"))
 
@@ -1819,7 +1864,7 @@ class FullDataBackupRepositoryImplTest {
 
         val exportedJson = repository.exportBackupJson(BackupScope())
 
-        assertTrue("JSON should contain version 11", exportedJson.contains("\"version\": 13"))
+        assertTrue("JSON should contain version 14", exportedJson.contains("\"version\": 14"))
         assertTrue("JSON should contain dietPayload", exportedJson.contains("dietPayload"))
         assertTrue("JSON should contain activeDietId", exportedJson.contains("\"activeDietId\": \"cyber_cyclical_diet\""))
         assertTrue("JSON should contain preferredProteinGramsPerKg", exportedJson.contains("\"preferredProteinGramsPerKg\": 2.0"))
@@ -1860,7 +1905,7 @@ class FullDataBackupRepositoryImplTest {
 
         val exportedJson = repository.exportBackupJson(BackupScope())
 
-        assertTrue("JSON should contain version 11", exportedJson.contains("\"version\": 13"))
+        assertTrue("JSON should contain version 14", exportedJson.contains("\"version\": 14"))
         assertTrue("JSON should contain supplementPayload", exportedJson.contains("supplementPayload"))
         assertTrue("JSON should contain caffeine", exportedJson.contains("caffeine"))
         assertTrue("JSON should contain l_theanine", exportedJson.contains("l_theanine"))
@@ -1903,7 +1948,7 @@ class FullDataBackupRepositoryImplTest {
 
         val exportedJson = repository.exportBackupJson(BackupScope())
 
-        assertTrue("JSON should contain version 11", exportedJson.contains("\"version\": 13"))
+        assertTrue("JSON should contain version 14", exportedJson.contains("\"version\": 14"))
         assertTrue("JSON should contain biohackingProtocolPayload", exportedJson.contains("biohackingProtocolPayload"))
         assertTrue("JSON should contain finnish_sauna", exportedJson.contains("finnish_sauna"))
         assertTrue("JSON should contain cold_water_immersion", exportedJson.contains("cold_water_immersion"))
@@ -2064,7 +2109,7 @@ class FullDataBackupRepositoryImplTest {
         labsFocusDataStore.setLabsFocus(sampleFocus)
 
         val exportedJson = repository.exportBackupJson(BackupScope())
-        assertTrue(exportedJson.contains("\"version\":13") || exportedJson.contains("\"version\": 13"))
+        assertTrue(exportedJson.contains("\"version\":14") || exportedJson.contains("\"version\": 14"))
         assertTrue(exportedJson.contains("labsFocusPayload"))
         assertTrue(exportedJson.contains("LONGEVITY_HEALTHSPAN"))
 
@@ -2161,6 +2206,223 @@ class FullDataBackupRepositoryImplTest {
         assertTrue(restoredCalib!!.isPromoted)
         assertEquals(0.09, restoredCalib.kPassive, 0.001)
         assertEquals(14, restoredCalib.effectiveN)
+    }
+
+    @Test
+    fun exportAfterHeavyImport_restoreOnCleanDb_preservesSourceFlagMappingsAndNullClusterIndices() = runBlocking {
+        // Seed a custom slotted exercise, a saved Heavy mapping, a HEAVY session, and a NATIVE session
+        val customExercise = ExerciseDefinitionEntity(
+            id = "custom_ex_viking01",
+            name = "Viking Press",
+            description = "Custom Arsenal family slotted in Vertical Press.",
+            cues = emptyList(),
+            muscleGroups = listOf("Shoulders", "Triceps"),
+            equipment = listOf("machine"),
+            gifAssetPath = null,
+            isLockedClassic = false,
+            injurySubstitutions = emptyList(),
+            dangerousFor = emptyList(),
+            movementType = "COMPOUND_UPPER",
+            notes = null,
+            familyId = "custom_fam_viking01",
+            familyName = "Viking Press",
+            implement = "MACHINE",
+            stance = "STANDING",
+            isPrimaryVariant = true,
+            isCustom = true
+        )
+        val heavyMapping = HeavyExerciseMappingEntity(
+            normalizedTitle = "viking press",
+            rawTitle = "Viking Press (Machine)",
+            exerciseId = "custom_ex_viking01",
+            updatedAt = Instant.parse("2026-02-01T12:00:00Z")
+        )
+        val heavySession = WorkoutSessionEntity(
+            id = "heavy_sess_roundtrip_01",
+            date = Instant.parse("2026-01-15T17:00:00Z"),
+            protocol = "GENERAL",
+            durationSeconds = 2700L,
+            notes = "Upper Push",
+            experienceLevel = "INTERMEDIATE",
+            somatotype = "MESOMORPH",
+            sessionRpe = null,
+            jointHealth = null,
+            isDeload = false,
+            source = "HEAVY"
+        )
+        val heavyLog = WorkoutLogEntity(
+            id = "heavy_log_roundtrip_01",
+            sessionId = heavySession.id,
+            exerciseId = customExercise.id,
+            order = 0,
+            exerciseName = customExercise.name,
+            protocolOverride = null
+        )
+        val heavySetWarmup = SetLogEntity(
+            id = "heavy_set_roundtrip_w1",
+            workoutLogId = heavyLog.id,
+            weight = 95f,
+            reps = 10,
+            setType = "WARMUP",
+            goalReps = null,
+            isCompleted = true,
+            rir = null,
+            isWarmup = true,
+            timestamp = Instant.parse("2026-01-15T17:00:00Z"),
+            clusterMiniSetIndex = null,
+            isLengthenedPartial = false,
+            isLoadedStretch = false,
+            stretchDurationSeconds = null
+        )
+        val heavySetWork = SetLogEntity(
+            id = "heavy_set_roundtrip_s1",
+            workoutLogId = heavyLog.id,
+            weight = 185f,
+            reps = 6,
+            setType = "NORMAL",
+            goalReps = null,
+            isCompleted = true,
+            rir = null,
+            isWarmup = false,
+            timestamp = Instant.parse("2026-01-15T17:00:01Z"),
+            clusterMiniSetIndex = null,
+            isLengthenedPartial = false,
+            isLoadedStretch = false,
+            stretchDurationSeconds = null
+        )
+        val nativeSession = WorkoutSessionEntity(
+            id = "native_sess_roundtrip_01",
+            date = Instant.parse("2026-01-18T17:00:00Z"),
+            protocol = "CYBER_CRAPP",
+            durationSeconds = 2400L,
+            notes = "Native session",
+            experienceLevel = "INTERMEDIATE",
+            somatotype = "MESOMORPH",
+            source = "NATIVE"
+        )
+
+        workoutDao.commitHeavyImport(
+            customExercises = listOf(customExercise),
+            mappings = listOf(heavyMapping),
+            sessionIdsToDelete = emptyList(),
+            sessions = listOf(heavySession),
+            logs = listOf(heavyLog),
+            sets = listOf(heavySetWarmup, heavySetWork)
+        )
+        workoutDao.upsertSession(nativeSession)
+
+        // Export after import
+        val exportedJson = repository.exportBackupJson(BackupScope(includeWorkout = true))
+        assertTrue(exportedJson.contains("\"version\":14") || exportedJson.contains("\"version\": 14"))
+        assertTrue(exportedJson.contains("\"source\": \"HEAVY\"") || exportedJson.contains("\"source\":\"HEAVY\""))
+        assertTrue(exportedJson.contains("heavyExerciseMappings"))
+        assertTrue(exportedJson.contains("viking press"))
+
+        // Clean DB completely
+        workoutDao.sessions.clear()
+        workoutDao.logs.clear()
+        workoutDao.sets.clear()
+        workoutDao.exercises.clear()
+        workoutDao.heavyMappings.clear()
+        assertTrue(workoutDao.sessions.isEmpty())
+        assertTrue(workoutDao.heavyMappings.isEmpty())
+
+        // Restore via single restoreBackupJson path
+        val restoreResult = repository.restoreBackupJson(exportedJson, RestoreMode.REPLACE)
+        assertTrue(restoreResult.success)
+
+        // Verify HEAVY and NATIVE sessions survived with exact source flags
+        val restoredHeavy = workoutDao.sessions[heavySession.id]
+        assertNotNull(restoredHeavy)
+        assertEquals("HEAVY", restoredHeavy?.source)
+        assertEquals("Upper Push", restoredHeavy?.notes)
+
+        val restoredNative = workoutDao.sessions[nativeSession.id]
+        assertNotNull(restoredNative)
+        assertEquals("NATIVE", restoredNative?.source)
+
+        // Verify imported logs & sets survive with null clusterMiniSetIndex and null rir
+        assertEquals(1, workoutDao.logs.size)
+        assertEquals(customExercise.id, workoutDao.logs[heavyLog.id]?.exerciseId)
+        assertEquals(2, workoutDao.sets.size)
+        val restoredWorkSet = workoutDao.sets[heavySetWork.id]
+        assertNotNull(restoredWorkSet)
+        assertEquals(185f, restoredWorkSet?.weight)
+        assertEquals(6, restoredWorkSet?.reps)
+        assertNull(restoredWorkSet?.clusterMiniSetIndex)
+        assertNull(restoredWorkSet?.rir)
+
+        // Verify slotted custom exercise and Heavy mapping survived
+        assertNotNull(workoutDao.exercises[customExercise.id])
+        val restoredMapping = workoutDao.heavyMappings["viking press"]
+        assertNotNull(restoredMapping)
+        assertEquals(customExercise.id, restoredMapping?.exerciseId)
+        assertEquals("Viking Press (Machine)", restoredMapping?.rawTitle)
+        assertEquals(
+            setOf(heavySession.id),
+            workoutDao.getExistingHeavySessionIds(listOf(heavySession.id, nativeSession.id)).toSet()
+        )
+    }
+
+    @Test
+    fun restoreLegacyV13Payload_withoutSourceOrHeavyMappings_defaultsToNativeCleanly() = runBlocking {
+        val legacyV13Json = """
+            {
+              "version": 13,
+              "exportedAt": "2026-01-01T00:00:00Z",
+              "appVersion": "1.0",
+              "workoutPayload": {
+                "sessions": [
+                  {
+                    "id": "legacy_v13_sess_1",
+                    "dateEpochMs": 1767225600000,
+                    "protocol": "CYBER_CRAPP",
+                    "durationSeconds": 2400,
+                    "notes": "Pre-Heavy session",
+                    "experienceLevel": "INTERMEDIATE",
+                    "somatotype": "MESOMORPH",
+                    "isDeload": false
+                  }
+                ],
+                "logs": [
+                  {
+                    "id": "legacy_v13_log_1",
+                    "sessionId": "legacy_v13_sess_1",
+                    "exerciseId": "bench_barbell",
+                    "order": 0,
+                    "exerciseName": "Barbell Bench Press"
+                  }
+                ],
+                "sets": [
+                  {
+                    "id": "legacy_v13_set_1",
+                    "workoutLogId": "legacy_v13_log_1",
+                    "weight": 225.0,
+                    "reps": 8,
+                    "setType": "NORMAL",
+                    "isCompleted": true,
+                    "isWarmup": false,
+                    "timestampEpochMs": 1767225660000
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+
+        workoutDao.sessions.clear()
+        workoutDao.logs.clear()
+        workoutDao.sets.clear()
+        workoutDao.heavyMappings.clear()
+
+        val result = repository.restoreBackupJson(legacyV13Json, RestoreMode.REPLACE)
+        assertTrue(result.success)
+
+        val restored = workoutDao.sessions["legacy_v13_sess_1"]
+        assertNotNull(restored)
+        assertEquals("NATIVE", restored?.source)
+        assertEquals(1, workoutDao.logs.size)
+        assertEquals(1, workoutDao.sets.size)
+        assertTrue(workoutDao.heavyMappings.isEmpty())
     }
 }
 

@@ -45,13 +45,17 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.window.Dialog
-import androidx.hilt.navigation.compose.hiltViewModel
 import com.neon.ascent.core.common.Scanlines
 import com.neon.ascent.core.domain.backup.models.BackupScope
 import com.neon.ascent.core.domain.codex.models.BiomarkerKeys
 import com.neon.ascent.core.domain.codex.models.BiomarkerSample
 import com.neon.ascent.core.domain.codex.models.BiomarkerStatus
+import com.neon.ascent.core.domain.workout.models.SessionSource
 import com.neon.ascent.core.domain.workout.models.UnitSystem
+import com.neon.ascent.feature.codex.ui.importer.HeavyImportSheet
+import com.neon.ascent.feature.codex.ui.importer.HeavyImportViewModel
+import com.neon.ascent.feature.codex.ui.importer.HeavySourcePill
+import com.neon.ascent.feature.codex.ui.importer.rememberHeavyCsvPickerLauncher
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.layout.ContentScale
 import coil.compose.AsyncImage
@@ -82,11 +86,25 @@ fun CodexScreen(
     onDirectiveClick: ((String) -> Unit)? = null,
     onForgeClick: (() -> Unit)? = null,
     onRequestNutritionPermission: (() -> Unit)? = null,
-    viewModel: CodexViewModel = hiltViewModel()
+    viewModel: CodexViewModel = hiltViewModel(),
+    heavyImportViewModel: HeavyImportViewModel = hiltViewModel()
 ) {
     val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsState()
+    val importUiState by heavyImportViewModel.uiState.collectAsState()
     var showExportDialog by remember { mutableStateOf(false) }
+
+    val launchHeavyCsvPicker = rememberHeavyCsvPickerLauncher(
+        onCsvLoaded = { displayName, csvText ->
+            heavyImportViewModel.parseCsvContent(
+                fileName = displayName,
+                csvContent = csvText
+            )
+        },
+        onReadIssue = { message ->
+            heavyImportViewModel.reportFileReadIssue(message)
+        }
+    )
 
     val createDocumentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
@@ -121,7 +139,8 @@ fun CodexScreen(
         ExerciseDossierPane(
             uiState = uiState,
             onBack = { viewModel.selectExercise(null) },
-            onSetTargetWeight = { viewModel.setDossierTargetWeight(it) }
+            onSetTargetWeight = { viewModel.setDossierTargetWeight(it) },
+            onTogglePreferNativeOverHeavy = { viewModel.togglePreferNativeOverHeavy() }
         )
     } else if (uiState.selectedMarkerKey != null) {
         MarkerDossierPane(
@@ -173,10 +192,31 @@ fun CodexScreen(
                         DropdownMenu(
                             expanded = showMenu,
                             onDismissRequest = { showMenu = false },
-                            modifier = Modifier.background(MaterialTheme.colorScheme.surface)
+                            modifier = Modifier.background(LocalNeonTheme.current.surface)
                         ) {
                             DropdownMenuItem(
-                                text = { Text("EXPORT_LOGS (.JSON)", color = Color.White, fontSize = 12.sp, fontFamily = FontFamily.Monospace) },
+                                text = {
+                                    Text(
+                                        "IMPORT_HEAVY (.CSV)",
+                                        color = LocalNeonTheme.current.ink,
+                                        fontSize = 12.sp,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                },
+                                onClick = {
+                                    showMenu = false
+                                    heavyImportViewModel.openImportSheet()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        "EXPORT_LOGS (.JSON)",
+                                        color = LocalNeonTheme.current.ink,
+                                        fontSize = 12.sp,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                },
                                 onClick = {
                                     showExportDialog = true
                                     showMenu = false
@@ -222,7 +262,8 @@ fun CodexScreen(
                             onExerciseSelected = { viewModel.selectExercise(it) },
                             onQueryChanged = { viewModel.updateSearchQuery(it) },
                             onSelectSession = { viewModel.selectSession(it) },
-                            onToggleStrengthProgressPercentage = { viewModel.toggleStrengthProgressPercentage() }
+                            onToggleStrengthProgressPercentage = { viewModel.toggleStrengthProgressPercentage() },
+                            onImportHeavyCsv = { heavyImportViewModel.openImportSheet() }
                         )
                         CodexWing.VITALS -> VitalsWing(
                             uiState = uiState,
@@ -304,6 +345,30 @@ fun CodexScreen(
                         onDismiss = { viewModel.dismissSessionDetail() }
                     )
                 }
+
+                if (importUiState.isSheetOpen) {
+                    HeavyImportSheet(
+                        uiState = importUiState,
+                        onPickCsvFile = launchHeavyCsvPicker,
+                        onDismiss = { heavyImportViewModel.dismissSheet() },
+                        onProceedFromPreview = { heavyImportViewModel.proceedFromPreview() },
+                        onOpenResolveUnknowns = { heavyImportViewModel.openResolveUnknowns() },
+                        onBackToPreview = { heavyImportViewModel.backToPreview() },
+                        onSetExerciseResolution = { normTitle, resolution ->
+                            heavyImportViewModel.setExerciseResolution(normTitle, resolution)
+                        },
+                        onClearExerciseResolution = { normTitle ->
+                            heavyImportViewModel.clearExerciseResolution(normTitle)
+                        },
+                        onProceedFromUnknowns = { heavyImportViewModel.proceedFromUnknowns() },
+                        onSelectOverlapResolution = { resolution ->
+                            heavyImportViewModel.selectOverlapResolution(resolution)
+                        },
+                        onConfirmOverlapChoice = { resolution ->
+                            heavyImportViewModel.confirmOverlapChoice(resolution)
+                        }
+                    )
+                }
             }
         }
     }
@@ -360,7 +425,8 @@ fun OpsLogWing(
     onExerciseSelected: (String) -> Unit,
     onQueryChanged: (String) -> Unit,
     onSelectSession: (String) -> Unit = {},
-    onToggleStrengthProgressPercentage: () -> Unit = {}
+    onToggleStrengthProgressPercentage: () -> Unit = {},
+    onImportHeavyCsv: () -> Unit = {}
 ) {
     if (isLoading) {
         LoadingWing("SCANNING_OPS_LOG")
@@ -513,35 +579,85 @@ fun OpsLogWing(
 
         // Session History List
         if (uiState.sessionSummaries.isNotEmpty()) {
-            SectionHeader("SESSION_HISTORY // ACTIVITY_LOG")
+            val importTheme = LocalNeonTheme.current
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(modifier = Modifier.weight(1f)) {
+                    SectionHeader("SESSION_HISTORY // ACTIVITY_LOG")
+                }
+                OutlinedButton(
+                    onClick = onImportHeavyCsv,
+                    shape = RoundedCornerShape(4.dp),
+                    border = BorderStroke(1.dp, importTheme.hairline),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = importTheme.accent)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.UploadFile,
+                        contentDescription = null,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "IMPORT CSV",
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
             uiState.sessionSummaries.forEach { summary ->
                 SessionRow(summary, onClick = { onSelectSession(summary.sessionId) })
             }
         }
 
         if (sessionCount == 0) {
+            val emptyTheme = LocalNeonTheme.current
             Spacer(modifier = Modifier.height(64.dp))
             Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(
                         Icons.Default.History, 
                         contentDescription = null, 
-                        tint = Color.DarkGray,
+                        tint = emptyTheme.inkMuted,
                         modifier = Modifier.size(48.dp)
                     )
                     Spacer(modifier = Modifier.height(16.dp))
                     Text(
                         "0 sessions in this window.",
-                        color = Color.Gray,
+                        color = emptyTheme.ink,
                         fontSize = 14.sp,
                         fontFamily = FontFamily.Monospace
                     )
                     Text(
                         "Open OPS and the archive writes itself.",
-                        color = Color.DarkGray,
+                        color = emptyTheme.inkMuted,
                         fontSize = 12.sp,
                         fontFamily = FontFamily.Monospace
                     )
+                    Spacer(modifier = Modifier.height(16.dp))
+                    OutlinedButton(
+                        onClick = onImportHeavyCsv,
+                        shape = RoundedCornerShape(4.dp),
+                        border = BorderStroke(1.dp, emptyTheme.accent.copy(alpha = 0.6f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = emptyTheme.accent)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.UploadFile,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "IMPORT HEAVY CSV",
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         }
@@ -1904,7 +2020,10 @@ fun SessionRow(summary: SessionSummary, onClick: () -> Unit = {}) {
                     fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace
                 )
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     val protocolName = summary.protocol?.displayName ?: "OPS / FREE"
                     Text(
                         protocolName,
@@ -1913,13 +2032,15 @@ fun SessionRow(summary: SessionSummary, onClick: () -> Unit = {}) {
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace
                     )
+                    if (summary.source == SessionSource.HEAVY) {
+                        HeavySourcePill()
+                    }
                     if (summary.dayType != null) {
                         Text(
                             " · ${summary.dayType.name}",
                             color = MaterialTheme.colorScheme.primary,
                             fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(start = 4.dp)
+                            fontWeight = FontWeight.Bold
                         )
                     }
                 }
@@ -3607,7 +3728,8 @@ fun formatVolume(volume: Long): String {
 fun ExerciseDossierPane(
     uiState: CodexUiState,
     onBack: () -> Unit,
-    onSetTargetWeight: (Float) -> Unit = {}
+    onSetTargetWeight: (Float) -> Unit = {},
+    onTogglePreferNativeOverHeavy: () -> Unit = {}
 ) {
     val dossier = uiState.dossier
     Scaffold(
@@ -3751,7 +3873,44 @@ fun ExerciseDossierPane(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            SectionHeader("PROGRESSION_STEP_FUNCTION")
+            val curveTheme = LocalNeonTheme.current
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SectionHeader("PROGRESSION_STEP_FUNCTION")
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(
+                            if (uiState.preferNativeOverHeavy) {
+                                curveTheme.accent.copy(alpha = 0.14f)
+                            } else {
+                                curveTheme.surfaceRaised
+                            }
+                        )
+                        .border(
+                            1.dp,
+                            if (uiState.preferNativeOverHeavy) {
+                                curveTheme.accent.copy(alpha = 0.6f)
+                            } else {
+                                curveTheme.hairline
+                            },
+                            RoundedCornerShape(4.dp)
+                        )
+                        .clickable(onClick = onTogglePreferNativeOverHeavy)
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = if (uiState.preferNativeOverHeavy) "PREFER NATIVE: ON" else "PREFER NATIVE: OFF",
+                        color = if (uiState.preferNativeOverHeavy) curveTheme.accent else curveTheme.inkMuted,
+                        fontSize = 9.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
             DossierChart(dossier)
 
             Spacer(modifier = Modifier.height(24.dp))
@@ -3853,7 +4012,15 @@ fun DossierSessionRow(session: DossierSession) {
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column {
-                Text(session.date.toString(), color = Color.Gray, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(session.date.toString(), color = Color.Gray, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                    if (session.source == SessionSource.HEAVY) {
+                        HeavySourcePill()
+                    }
+                }
                 Text("${session.weight.toInt()} LBS", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
             }
             Text(session.displaySummary, color = MaterialTheme.colorScheme.primary, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
@@ -3936,10 +4103,13 @@ fun SessionHeatmap(
     period: CodexPeriod,
     onSelectSession: (String) -> Unit = {}
 ) {
-    val cyanColor = Color(0xFF00FF9C)
-    val deloadColor = Color(0xFFFF8C00)
-    val emptyColor = Color.White.copy(alpha = 0.05f)
-    val selectedBorderColor = Color(0xFF00CCFF)
+    val theme = LocalNeonTheme.current
+    val cyanColor = theme.accent
+    val deloadColor = if (theme.mode == VisualMode.STEVE) theme.inkMuted else theme.accentDanger
+    val heavyCellFill = theme.accent.copy(alpha = 0.35f)
+    val emptyColor = theme.inkFaint.copy(alpha = 0.45f)
+    val selectedBorderColor = theme.ink
+    val hasAnyHeavy = summaries.any { it.source == SessionSource.HEAVY }
 
     val today = LocalDate.now()
     val earliestSummaryDate = summaries.minOfOrNull { it.date }
@@ -3983,7 +4153,7 @@ fun SessionHeatmap(
         ) {
             Text(
                 text = gridTitle,
-                color = Color.Gray,
+                color = theme.inkMuted,
                 fontSize = 9.sp,
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.Bold
@@ -3991,11 +4161,22 @@ fun SessionHeatmap(
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     Box(modifier = Modifier.size(8.dp).background(cyanColor, RoundedCornerShape(1.dp)))
-                    Text("Session", color = Color.Gray, fontSize = 8.sp, fontFamily = FontFamily.Monospace)
+                    Text("Session", color = theme.inkMuted, fontSize = 8.sp, fontFamily = FontFamily.Monospace)
+                }
+                if (hasAnyHeavy) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .background(heavyCellFill, RoundedCornerShape(1.dp))
+                                .border(1.dp, theme.accent, RoundedCornerShape(1.dp))
+                        )
+                        Text("Heavy", color = theme.inkMuted, fontSize = 8.sp, fontFamily = FontFamily.Monospace)
+                    }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     Box(modifier = Modifier.size(8.dp).background(deloadColor, RoundedCornerShape(1.dp)))
-                    Text("Deload", color = Color.Gray, fontSize = 8.sp, fontFamily = FontFamily.Monospace)
+                    Text("Deload", color = theme.inkMuted, fontSize = 8.sp, fontFamily = FontFamily.Monospace)
                 }
             }
         }
@@ -4004,8 +4185,8 @@ fun SessionHeatmap(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(110.dp)
-                .background(cardSurfaceColor(), RoundedCornerShape(4.dp))
-                .border(1.dp, Color.White.copy(alpha = 0.05f), RoundedCornerShape(4.dp))
+                .background(theme.surface, RoundedCornerShape(4.dp))
+                .border(1.dp, theme.hairline, RoundedCornerShape(4.dp))
                 .padding(8.dp)
         ) {
             LazyHorizontalGrid(
@@ -4020,12 +4201,14 @@ fun SessionHeatmap(
                     val daySessions = summaries.filter { it.date == date }
                     val isHit = daySessions.isNotEmpty()
                     val isDeload = daySessions.any { it.isDeload }
+                    val isHeavyOnly = isHit && daySessions.all { it.source == SessionSource.HEAVY }
                     val isFuture = date.isAfter(today)
                     val isSelected = selectedDate == date
 
                     val bgColor = when {
                         isFuture -> Color.Transparent
                         isHit && isDeload -> deloadColor
+                        isHeavyOnly -> heavyCellFill
                         isHit -> cyanColor
                         else -> emptyColor
                     }
@@ -4036,8 +4219,11 @@ fun SessionHeatmap(
                             .clip(RoundedCornerShape(2.dp))
                             .background(bgColor)
                             .then(
-                                if (isSelected) Modifier.border(1.5.dp, selectedBorderColor, RoundedCornerShape(2.dp))
-                                else Modifier
+                                when {
+                                    isSelected -> Modifier.border(1.5.dp, selectedBorderColor, RoundedCornerShape(2.dp))
+                                    isHeavyOnly -> Modifier.border(1.dp, theme.accent, RoundedCornerShape(2.dp))
+                                    else -> Modifier
+                                }
                             )
                             .clickable(enabled = !isFuture) {
                                 selectedDate = if (selectedDate == date) null else date
@@ -4116,18 +4302,26 @@ fun SessionHeatmap(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column {
-                                Text(
-                                    text = "• $protoStr$dayTypeStr$durStr$rpeStr$deloadBadge",
-                                    color = Color.White,
-                                    fontSize = 11.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Medium
-                                )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "• $protoStr$dayTypeStr$durStr$rpeStr$deloadBadge",
+                                        color = theme.ink,
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    if (s.source == SessionSource.HEAVY) {
+                                        HeavySourcePill()
+                                    }
+                                }
                                 if (s.primaryAugmentName != null) {
                                     Text(
                                         text = "  + ${s.primaryAugmentName}",
-                                        color = Color(0xFF00CCFF),
+                                        color = theme.inkMuted,
                                         fontSize = 9.sp,
                                         fontFamily = FontFamily.Monospace
                                     )

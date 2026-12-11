@@ -3162,4 +3162,113 @@ class WorkoutRepositoryImpl @Inject constructor(
     override suspend fun deleteRoutineCustomization(routineId: String) {
         workoutDao.deleteRoutineCustomization(routineId)
     }
+
+    override suspend fun getHeavyExerciseMappings(): List<com.neon.ascent.core.domain.workout.importer.HeavyExerciseMapping> {
+        return workoutDao.getAllHeavyExerciseMappings().map { it.toDomain() }
+    }
+
+    override suspend fun getExistingHeavySessionIds(sessionIds: List<String>): Set<String> {
+        if (sessionIds.isEmpty()) return emptySet()
+        return sessionIds.chunked(500)
+            .flatMap { chunk -> workoutDao.getExistingHeavySessionIds(chunk) }
+            .toSet()
+    }
+
+    override suspend fun commitHeavyImport(
+        customExercises: List<Exercise>,
+        mappings: List<com.neon.ascent.core.domain.workout.importer.HeavyExerciseMapping>,
+        sessionIdsToDelete: List<String>,
+        sessions: List<WorkoutSession>,
+        logs: List<WorkoutLog>,
+        sets: List<SetLog>
+    ) {
+        workoutDao.commitHeavyImport(
+            customExercises = customExercises.map { it.toEntity() },
+            mappings = mappings.map { it.toEntity() },
+            sessionIdsToDelete = sessionIdsToDelete,
+            sessions = sessions.map { it.toEntity() },
+            logs = logs.map { it.toEntity() },
+            sets = sets.map { it.toEntity() }
+        )
+
+        val affectedExerciseIds = logs.map { it.exerciseId }.distinct()
+        if (affectedExerciseIds.isNotEmpty()) {
+            recomputeAccomplishmentsForImport(
+                affectedExerciseIds = affectedExerciseIds,
+                hadDeletions = sessionIdsToDelete.isNotEmpty(),
+                importedSessions = sessions,
+                importedLogs = logs,
+                importedSets = sets
+            )
+        }
+
+        if (sessions.isNotEmpty()) {
+            try {
+                val workerClass = Class.forName("com.neon.ascent.data.backup.FullBackupWorker")
+                    .asSubclass(ListenableWorker::class.java)
+                val workRequest = OneTimeWorkRequest.Builder(workerClass)
+                    .addTag("post_heavy_import_backup")
+                    .build()
+                WorkManager.getInstance(context).enqueue(workRequest)
+                Log.i("WorkoutRepositoryImpl", "Enqueued post-heavy-import local vault backup")
+            } catch (e: Throwable) {
+                Log.e("WorkoutRepositoryImpl", "Post-heavy-import backup enqueue failed (non-fatal)", e)
+            }
+        }
+    }
+
+    private suspend fun recomputeAccomplishmentsForImport(
+        affectedExerciseIds: List<String>,
+        hadDeletions: Boolean,
+        importedSessions: List<WorkoutSession>,
+        importedLogs: List<WorkoutLog>,
+        importedSets: List<SetLog>
+    ) {
+        if (hadDeletions) {
+            val affectedSet = affectedExerciseIds.toSet()
+            val allSessions = workoutDao.getAllSessionsWithDetails().first()
+                .sortedBy { it.session.date }
+            val byExercise = mutableMapOf<String, ExerciseAccomplishments>()
+            for (sessionWithLogs in allSessions) {
+                val sessionDate = sessionWithLogs.session.date
+                for (logWithSets in sessionWithLogs.logs) {
+                    val exId = logWithSets.log.exerciseId
+                    if (exId !in affectedSet) continue
+                    val domainSets = logWithSets.sets.map { it.toDomain() }
+                    byExercise[exId] = com.neon.ascent.core.domain.workout.rules.AccomplishmentEngine
+                        .evaluateAccomplishments(
+                            exerciseId = exId,
+                            currentAccomplishments = byExercise[exId],
+                            completedSets = domainSets,
+                            sessionDate = sessionDate
+                        )
+                }
+            }
+            byExercise.values.forEach { workoutDao.insertAccomplishments(it.toEntity()) }
+        } else {
+            val sessionDateById = importedSessions.associate { it.id to it.date }
+            val setsByLogId = importedSets.groupBy { it.workoutLogId }
+            val logsByExercise = importedLogs
+                .groupBy { it.exerciseId }
+
+            for ((exerciseId, exLogs) in logsByExercise) {
+                var current = workoutDao.getAccomplishments(exerciseId).first()?.toDomain()
+                val sortedLogs = exLogs.sortedBy { sessionDateById[it.sessionId] ?: java.time.Instant.EPOCH }
+                for (log in sortedLogs) {
+                    val logSets = setsByLogId[log.id].orEmpty()
+                    val sessionDate = sessionDateById[log.sessionId] ?: java.time.Instant.now()
+                    current = com.neon.ascent.core.domain.workout.rules.AccomplishmentEngine
+                        .evaluateAccomplishments(
+                            exerciseId = exerciseId,
+                            currentAccomplishments = current,
+                            completedSets = logSets,
+                            sessionDate = sessionDate
+                        )
+                }
+                if (current != null) {
+                    workoutDao.insertAccomplishments(current.toEntity())
+                }
+            }
+        }
+    }
 }

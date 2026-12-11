@@ -39,7 +39,8 @@ fun WorkoutSessionEntity.toDomain() = WorkoutSession(
     isDeload = isDeload,
     cycleId = cycleId,
     protocolDayType = safeNullableEnumValueOf(protocolDayType),
-    primaryAugmentId = primaryAugmentId
+    primaryAugmentId = primaryAugmentId,
+    source = safeEnumValueOf(source, SessionSource.NATIVE)
 )
 
 fun WorkoutSession.toEntity() = WorkoutSessionEntity(
@@ -55,7 +56,22 @@ fun WorkoutSession.toEntity() = WorkoutSessionEntity(
     isDeload = isDeload,
     cycleId = cycleId,
     protocolDayType = protocolDayType?.name,
-    primaryAugmentId = primaryAugmentId
+    primaryAugmentId = primaryAugmentId,
+    source = source.name
+)
+
+fun HeavyExerciseMappingEntity.toDomain() = com.neon.ascent.core.domain.workout.importer.HeavyExerciseMapping(
+    normalizedTitle = normalizedTitle,
+    rawTitle = rawTitle,
+    exerciseId = exerciseId,
+    updatedAt = updatedAt
+)
+
+fun com.neon.ascent.core.domain.workout.importer.HeavyExerciseMapping.toEntity() = HeavyExerciseMappingEntity(
+    normalizedTitle = normalizedTitle,
+    rawTitle = rawTitle,
+    exerciseId = exerciseId,
+    updatedAt = updatedAt
 )
 
 fun ProtocolCycleEntity.toDomain() = ProtocolCycle(

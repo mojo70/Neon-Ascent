@@ -23,7 +23,8 @@ data class WorkoutSessionEntity(
     val isDeload: Boolean = false,
     val cycleId: String? = null,
     val protocolDayType: String? = null,
-    val primaryAugmentId: String? = null
+    val primaryAugmentId: String? = null,
+    val source: String = "NATIVE"
 )
 
 @Entity(tableName = "protocol_cycles")
@@ -424,5 +425,13 @@ data class DeloadWindowEntity(
     val source: String,
     val status: String,
     val snoozedUntil: Instant? = null
+)
+
+@Entity(tableName = "heavy_exercise_mappings")
+data class HeavyExerciseMappingEntity(
+    @PrimaryKey val normalizedTitle: String,
+    val rawTitle: String,
+    val exerciseId: String,
+    val updatedAt: Instant
 )
 

@@ -162,4 +162,74 @@ class HistoricalWorkoutDetailTest {
         assertEquals(com.neon.ascent.core.domain.workout.models.WorkoutProtocol.CYBER_CRAPP, matchingForDate[0].protocol)
         assertEquals(com.neon.ascent.core.domain.workout.models.WorkoutProtocol.DUP, matchingForDate[1].protocol)
     }
+
+    @Test
+    fun `groupSetsForDisplay handles imported Heavy sets with null clusterMiniSetIndex and null rir`() {
+        val warmup = SetLog(
+            id = "heavy_set_0",
+            workoutLogId = "heavy_log_1",
+            weight = 135f,
+            reps = 8,
+            type = SetType.WARMUP,
+            isWarmup = true,
+            rir = null,
+            clusterMiniSetIndex = null,
+            timestamp = Instant.parse("2026-01-15T17:00:00Z")
+        )
+        val normal1 = SetLog(
+            id = "heavy_set_1",
+            workoutLogId = "heavy_log_1",
+            weight = 225f,
+            reps = 5,
+            type = SetType.NORMAL,
+            rir = null,
+            clusterMiniSetIndex = null,
+            timestamp = Instant.parse("2026-01-15T17:00:01Z")
+        )
+        val normal2 = SetLog(
+            id = "heavy_set_2",
+            workoutLogId = "heavy_log_1",
+            weight = 0f,
+            reps = 12,
+            type = SetType.NORMAL,
+            rir = null,
+            clusterMiniSetIndex = null,
+            timestamp = Instant.parse("2026-01-15T17:00:02Z")
+        )
+        val drop = SetLog(
+            id = "heavy_set_3",
+            workoutLogId = "heavy_log_1",
+            weight = 185f,
+            reps = 8,
+            type = SetType.DROP,
+            rir = null,
+            clusterMiniSetIndex = null,
+            timestamp = Instant.parse("2026-01-15T17:00:03Z")
+        )
+        val failure = SetLog(
+            id = "heavy_set_4",
+            workoutLogId = "heavy_log_1",
+            weight = 185f,
+            reps = 6,
+            type = SetType.FAILURE,
+            rir = null,
+            clusterMiniSetIndex = null,
+            timestamp = Instant.parse("2026-01-15T17:00:04Z")
+        )
+
+        val displays = groupSetsForDisplay(listOf(warmup, normal1, normal2, drop, failure))
+
+        assertEquals(5, displays.size)
+        val rows = displays.map { it as HistoricalSetDisplay.SingleSet }
+        assertEquals(0, rows[0].setNumber)
+        assertEquals(SetType.WARMUP, rows[0].set.type)
+        assertEquals(1, rows[1].setNumber)
+        assertEquals(2, rows[2].setNumber)
+        assertEquals("BW", com.neon.ascent.feature.codex.ui.formatSetWeight(rows[2].set.weight))
+        assertEquals(0, rows[3].setNumber)
+        assertEquals(SetType.DROP, rows[3].set.type)
+        assertEquals(0, rows[4].setNumber)
+        assertEquals(SetType.FAILURE, rows[4].set.type)
+        assertEquals(true, rows.all { it.set.clusterMiniSetIndex == null && it.set.rir == null })
+    }
 }

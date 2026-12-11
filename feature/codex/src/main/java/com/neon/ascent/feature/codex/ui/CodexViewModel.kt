@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
 import com.neon.ascent.core.data.datastore.HealthPreferencesDataStore
+import com.neon.ascent.core.data.datastore.WorkoutPreferencesDataStore
 import com.neon.ascent.core.data.local.dao.DailyVitalRollupDao
 import com.neon.ascent.core.data.local.dao.BodySampleDao
 import com.neon.ascent.core.data.local.entity.BodySampleEntity
@@ -19,10 +20,12 @@ import com.neon.ascent.core.domain.repository.BiomarkerRepository
 import com.neon.ascent.core.domain.workout.models.Exercise
 import com.neon.ascent.core.domain.workout.models.ExerciseAccomplishments
 import com.neon.ascent.core.domain.workout.models.RecoveryScore
+import com.neon.ascent.core.domain.workout.models.SessionSource
 import com.neon.ascent.core.domain.workout.models.SetType
 import com.neon.ascent.core.domain.workout.models.UserWorkoutProfile
 import com.neon.ascent.core.domain.workout.models.WorkoutLog
 import com.neon.ascent.core.domain.workout.models.SetLog
+import com.neon.ascent.core.domain.workout.importer.StrengthCurveSourceFilter
 import com.neon.ascent.core.domain.workout.rules.CyberCrappRules
 import com.neon.ascent.core.domain.workout.rules.ProgressionCalculator
 import com.neon.ascent.core.domain.backup.models.BackupScope
@@ -168,7 +171,10 @@ data class CodexUiState(
     val selectedProtocolDetail: BiohackingProtocol? = null,
 
     // Labs Focus Lens
-    val labsFocus: LabsFocus = LabsFocus()
+    val labsFocus: LabsFocus = LabsFocus(),
+
+    // Strength curve source priority when both NATIVE and HEAVY exist on the same day
+    val preferNativeOverHeavy: Boolean = true
 )
 
 enum class VitalsGroup(val label: String) {
@@ -300,7 +306,8 @@ data class SessionSummary(
     val durationSeconds: Long = 0,
     val sessionRpe: Int? = null,
     val jointHealth: Int? = null,
-    val notes: String? = null
+    val notes: String? = null,
+    val source: SessionSource = SessionSource.NATIVE
 ) {
     val sessionId: String get() = id
 }
@@ -326,7 +333,8 @@ data class DossierSession(
     val displaySummary: String,
     val rir: Int?,
     val isWidowmaker: Boolean = false,
-    val isDeload: Boolean = false
+    val isDeload: Boolean = false,
+    val source: SessionSource = SessionSource.NATIVE
 )
 
 data class StepPoint(
@@ -354,6 +362,7 @@ class CodexViewModel @Inject constructor(
     private val rollupDao: DailyVitalRollupDao,
     private val bodySampleDao: BodySampleDao,
     private val dataStore: HealthPreferencesDataStore,
+    private val workoutPreferencesDataStore: WorkoutPreferencesDataStore,
     private val insightDao: InsightDao,
     private val healthManager: HealthManager,
     private val fullDataBackupRepository: FullDataBackupRepository,
@@ -378,6 +387,12 @@ class CodexViewModel @Inject constructor(
     val exportJsonEvent = _exportJsonEvent.asSharedFlow()
 
     init {
+        viewModelScope.launch {
+            workoutPreferencesDataStore.preferNativeOverHeavy.collect { preferNative ->
+                _uiState.update { it.copy(preferNativeOverHeavy = preferNative) }
+            }
+        }
+
         viewModelScope.launch {
             ascensionRepository.getActiveDirectives().collect { directives ->
                 val sorted = directives.sortedWith(AscensionDirectiveComparator)
@@ -1522,7 +1537,8 @@ class CodexViewModel @Inject constructor(
                         durationSeconds = session.durationSeconds,
                         sessionRpe = session.sessionRpe,
                         jointHealth = session.jointHealth,
-                        notes = session.notes
+                        notes = session.notes,
+                        source = session.source
                     )
                 }.sortedByDescending { it.date }
 
@@ -1950,16 +1966,40 @@ class CodexViewModel @Inject constructor(
         }
     }
 
+    fun togglePreferNativeOverHeavy() {
+        val next = !_uiState.value.preferNativeOverHeavy
+        _uiState.update { it.copy(preferNativeOverHeavy = next) }
+        viewModelScope.launch {
+            workoutPreferencesDataStore.setPreferNativeOverHeavy(next)
+        }
+    }
+
     private fun loadDossier(exerciseId: String) {
         viewModelScope.launch {
             val range = getRangeForPeriod(CodexPeriod.ALL)
             val logsFlow = workoutRepository.getLogsForExerciseBetween(exerciseId, range.first, range.second)
             val accFlow = workoutRepository.getAccomplishments(exerciseId)
             val progressionFlow = workoutRepository.getProgressionState(exerciseId)
+            val sessionsFlow = workoutRepository.getSessionsBetween(range.first, range.second)
+            val preferNativeFlow = workoutPreferencesDataStore.preferNativeOverHeavy
             val exercise = _uiState.value.availableExercises.find { it.id == exerciseId } ?: return@launch
 
-            combine(logsFlow, accFlow, progressionFlow) { logs, accomplishments, progression ->
-                processDossier(exercise, logs, accomplishments, progression)
+            combine(
+                logsFlow,
+                accFlow,
+                progressionFlow,
+                sessionsFlow,
+                preferNativeFlow
+            ) { logs, accomplishments, progression, allSessions, preferNative ->
+                val sourcesById = allSessions.associate { it.first.id to it.first.source }
+                processDossier(
+                    exercise = exercise,
+                    logs = logs,
+                    accomplishments = accomplishments,
+                    progression = progression,
+                    sessionSourcesById = sourcesById,
+                    preferNativeOverHeavy = preferNative
+                )
             }.collect { dossier ->
                 _uiState.update { it.copy(dossier = dossier) }
             }
@@ -1970,7 +2010,9 @@ class CodexViewModel @Inject constructor(
         exercise: Exercise,
         logs: List<Pair<WorkoutLog, List<SetLog>>>,
         accomplishments: ExerciseAccomplishments?,
-        progression: com.neon.ascent.core.domain.workout.models.ProgressionState?
+        progression: com.neon.ascent.core.domain.workout.models.ProgressionState?,
+        sessionSourcesById: Map<String, SessionSource> = emptyMap(),
+        preferNativeOverHeavy: Boolean = true
     ): ExerciseDossier {
         val zone = ZoneId.systemDefault()
         val sessions = mutableListOf<DossierSession>()
@@ -1978,11 +2020,18 @@ class CodexViewModel @Inject constructor(
         val widowmakerSeries = mutableListOf<StepPoint>()
         
         val isSquatQuad = exercise.movementType == com.neon.ascent.core.domain.workout.models.MovementType.QUAD_DOMINANT
+        val effectiveLogs = StrengthCurveSourceFilter.filterLogsPreferringNative(
+            logs = logs,
+            sessionSourcesById = sessionSourcesById,
+            preferNativeOverHeavy = preferNativeOverHeavy,
+            zoneId = zone
+        )
 
-        logs.reversed().forEach { (log, sets) ->
+        effectiveLogs.reversed().forEach { (log, sets) ->
             val date = sets.firstOrNull()?.timestamp?.atZone(zone)?.toLocalDate() ?: return@forEach
             val completedSets = sets.filter { it.isCompleted }
             if (completedSets.isEmpty()) return@forEach
+            val logSource = sessionSourcesById[log.sessionId] ?: SessionSource.NATIVE
 
             val clusterSets = completedSets.filter { it.clusterMiniSetIndex != null }
             val widowmakerSet = completedSets.find { it.type == SetType.WIDOWMAKER }
@@ -1994,7 +2043,7 @@ class CodexViewModel @Inject constructor(
                 val weight = clusterSets.first().weight
                 val totalReps = clusterSets.sumOf { it.reps }
                 val rir = clusterSets.mapNotNull { it.rir }.maxOrNull()
-                sessions.add(DossierSession(date, weight, "$totalReps reps (Cluster)", rir, isDeload = isProbablyDeload))
+                sessions.add(DossierSession(date, weight, "$totalReps reps (Cluster)", rir, isDeload = isProbablyDeload, source = logSource))
                 mainWeightSeries.add(StepPoint(date, weight, totalReps, isDeload = isProbablyDeload))
             } else if (isSquatQuad) {
                 if (heavySet != null) {
@@ -2002,14 +2051,14 @@ class CodexViewModel @Inject constructor(
                 }
                 if (widowmakerSet != null) {
                     widowmakerSeries.add(StepPoint(date, widowmakerSet.weight, widowmakerSet.reps, isDeload = isProbablyDeload))
-                    sessions.add(DossierSession(date, widowmakerSet.weight, "${widowmakerSet.reps} reps (Widowmaker)", widowmakerSet.rir, isWidowmaker = true, isDeload = isProbablyDeload))
+                    sessions.add(DossierSession(date, widowmakerSet.weight, "${widowmakerSet.reps} reps (Widowmaker)", widowmakerSet.rir, isWidowmaker = true, isDeload = isProbablyDeload, source = logSource))
                 }
                 if (heavySet != null) {
-                    sessions.add(DossierSession(date, heavySet.weight, "${heavySet.reps} reps (Heavy)", heavySet.rir, isDeload = isProbablyDeload))
+                    sessions.add(DossierSession(date, heavySet.weight, "${heavySet.reps} reps (Heavy)", heavySet.rir, isDeload = isProbablyDeload, source = logSource))
                 }
             } else {
                 val topSet = completedSets.maxBy { it.weight }
-                sessions.add(DossierSession(date, topSet.weight, "${topSet.reps} reps", topSet.rir, isDeload = isProbablyDeload))
+                sessions.add(DossierSession(date, topSet.weight, "${topSet.reps} reps", topSet.rir, isDeload = isProbablyDeload, source = logSource))
                 mainWeightSeries.add(StepPoint(date, topSet.weight, topSet.reps, isDeload = isProbablyDeload))
             }
         }

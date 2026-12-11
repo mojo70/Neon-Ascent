@@ -111,9 +111,10 @@ import com.neon.ascent.core.data.local.migration.MIGRATION_72_73
         NeonChargeLabelEntity::class,
         NeonChargeCalibrationEntity::class,
         NeonChargeMlSnapshotEntity::class,
-        com.neon.ascent.core.data.local.entity.UserRoutineCustomizationEntity::class
+        com.neon.ascent.core.data.local.entity.UserRoutineCustomizationEntity::class,
+        HeavyExerciseMappingEntity::class
     ],
-    version = 77,
+    version = 78,
     exportSchema = true
 )
 @TypeConverters(

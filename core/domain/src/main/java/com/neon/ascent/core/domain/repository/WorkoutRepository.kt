@@ -97,4 +97,16 @@ interface WorkoutRepository {
     suspend fun saveRoutineCustomization(routineId: String, customExercisesJson: String)
     fun getRoutineCustomization(routineId: String): Flow<String?>
     suspend fun deleteRoutineCustomization(routineId: String)
+
+    // Heavy CSV import persistence
+    suspend fun getHeavyExerciseMappings(): List<com.neon.ascent.core.domain.workout.importer.HeavyExerciseMapping>
+    suspend fun getExistingHeavySessionIds(sessionIds: List<String>): Set<String>
+    suspend fun commitHeavyImport(
+        customExercises: List<Exercise>,
+        mappings: List<com.neon.ascent.core.domain.workout.importer.HeavyExerciseMapping>,
+        sessionIdsToDelete: List<String>,
+        sessions: List<WorkoutSession>,
+        logs: List<WorkoutLog>,
+        sets: List<SetLog>
+    )
 }

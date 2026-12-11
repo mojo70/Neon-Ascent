@@ -134,7 +134,8 @@ class FullDataBackupRepositoryImpl @Inject constructor(
                     isDeload = s.session.isDeload,
                     cycleId = s.session.cycleId,
                     protocolDayType = s.session.protocolDayType,
-                    primaryAugmentId = s.session.primaryAugmentId
+                    primaryAugmentId = s.session.primaryAugmentId,
+                    source = s.session.source
                 )
             }
 
@@ -430,6 +431,15 @@ class FullDataBackupRepositoryImpl @Inject constructor(
                 )
             }
 
+            val heavyMappingsDto = workoutDao.getAllHeavyExerciseMappings().map { m ->
+                HeavyExerciseMappingDto(
+                    normalizedTitle = m.normalizedTitle,
+                    rawTitle = m.rawTitle,
+                    exerciseId = m.exerciseId,
+                    updatedAtEpochMs = m.updatedAt.toEpochMilli()
+                )
+            }
+
             WorkoutBackupSection(
                 sessions = sessionsDto,
                 logs = logsDto,
@@ -450,7 +460,8 @@ class FullDataBackupRepositoryImpl @Inject constructor(
                 augmentActivations = augmentActivationsDto,
                 routineAugmentCrossRefs = routineAugmentCrossRefsDto,
                 protocolRepTargets = repTargetsDto,
-                deloadWindows = deloadWindowsDto
+                deloadWindows = deloadWindowsDto,
+                heavyExerciseMappings = heavyMappingsDto
             )
         } else null
 
@@ -1005,6 +1016,7 @@ class FullDataBackupRepositoryImpl @Inject constructor(
             workoutLayoutMode = workoutPreferencesDataStore.workoutLayoutMode.first().name,
             useCustomNumpadInFocusMode = workoutPreferencesDataStore.useCustomNumpadInFocusMode.first(),
             cyberCrappRotationMode = workoutPreferencesDataStore.cyberCrappRotationMode.first().name,
+            preferNativeOverHeavy = workoutPreferencesDataStore.preferNativeOverHeavy.first(),
             codexPeriod = healthPreferencesDataStore.codexPeriod.first(),
             codexWing = healthPreferencesDataStore.codexWing.first(),
             codexLastExerciseId = healthPreferencesDataStore.codexLastExerciseId.firstOrNull(),
@@ -1128,7 +1140,7 @@ class FullDataBackupRepositoryImpl @Inject constructor(
         }
 
         val payload = NeonAscentBackupPayload(
-            version = 13,
+            version = 14,
             exportedAt = now,
             appVersion = "1.0",
             workoutPayload = workoutSection,
@@ -1155,7 +1167,7 @@ class FullDataBackupRepositoryImpl @Inject constructor(
 
         healthPreferencesDataStore.updateLastSyncTime()
         userPreferencesRepository.setLastBackupTimestamp(System.currentTimeMillis())
-        userPreferencesRepository.setLastBackupVersion(13)
+        userPreferencesRepository.setLastBackupVersion(14)
 
         return gson.toJson(payload)
     }
@@ -1283,6 +1295,27 @@ class FullDataBackupRepositoryImpl @Inject constructor(
                     )
                 }
 
+                // Step 1b: Heavy CSV exercise mappings (optional in <= v13 payloads)
+                val heavyMappingsToRestore = w.heavyExerciseMappings.orEmpty()
+                    .mapNotNull { m ->
+                        val norm: String? = m.normalizedTitle
+                        val exId: String? = m.exerciseId
+                        val raw: String? = m.rawTitle
+                        if (norm.isNullOrBlank() || exId.isNullOrBlank()) {
+                            null
+                        } else {
+                            HeavyExerciseMappingEntity(
+                                normalizedTitle = norm,
+                                rawTitle = raw?.takeIf { it.isNotBlank() } ?: norm,
+                                exerciseId = exId,
+                                updatedAt = Instant.ofEpochMilli(m.updatedAtEpochMs)
+                            )
+                        }
+                    }
+                if (heavyMappingsToRestore.isNotEmpty()) {
+                    workoutDao.upsertHeavyExerciseMappings(heavyMappingsToRestore)
+                }
+
                 // Step 2: Routines and augments
                 w.routines.orEmpty().forEach { r ->
                     workoutDao.insertRoutine(
@@ -1397,6 +1430,10 @@ class FullDataBackupRepositoryImpl @Inject constructor(
 
                 // Step 4: Sessions -> logs -> set logs
                 w.sessions.orEmpty().forEach { s ->
+                    val normalizedSource = when (s.source?.uppercase()) {
+                        "HEAVY" -> "HEAVY"
+                        else -> "NATIVE"
+                    }
                     workoutDao.upsertSession(
                         WorkoutSessionEntity(
                             id = s.id,
@@ -1411,7 +1448,8 @@ class FullDataBackupRepositoryImpl @Inject constructor(
                             isDeload = s.isDeload,
                             cycleId = s.cycleId,
                             protocolDayType = s.protocolDayType,
-                            primaryAugmentId = s.primaryAugmentId
+                            primaryAugmentId = s.primaryAugmentId,
+                            source = normalizedSource
                         )
                     )
                     sessionsRestored++
@@ -2268,6 +2306,7 @@ class FullDataBackupRepositoryImpl @Inject constructor(
                         com.neon.ascent.core.domain.workout.models.CyberCrappRotationMode.valueOf(prefs.cyberCrappRotationMode)
                     )
                 }
+                prefs.preferNativeOverHeavy?.let { workoutPreferencesDataStore.setPreferNativeOverHeavy(it) }
                 healthPreferencesDataStore.setCodexPeriod(prefs.codexPeriod)
                 healthPreferencesDataStore.setCodexWing(prefs.codexWing)
                 healthPreferencesDataStore.setCodexLastExerciseId(prefs.codexLastExerciseId)

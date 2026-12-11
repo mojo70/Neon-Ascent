@@ -23,10 +23,12 @@ import androidx.compose.ui.unit.sp
 import com.neon.ascent.core.common.LocalNeonTheme
 import com.neon.ascent.core.common.LocalVisualMode
 import com.neon.ascent.core.common.VisualMode
+import com.neon.ascent.core.domain.workout.models.SessionSource
 import com.neon.ascent.core.domain.workout.models.SetLog
 import com.neon.ascent.core.domain.workout.models.SetType
 import com.neon.ascent.core.domain.workout.models.WorkoutLog
 import com.neon.ascent.core.domain.workout.models.WorkoutSession
+import com.neon.ascent.feature.codex.ui.importer.HeavySourcePill
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
@@ -163,20 +165,28 @@ fun SessionDetailSheet(
                             fontWeight = FontWeight.Bold
                         )
 
-                        if (session.isDeload) {
-                            Box(
-                                modifier = Modifier
-                                    .background(deloadColor.copy(alpha = 0.15f), RoundedCornerShape(4.dp))
-                                    .border(1.dp, deloadColor, RoundedCornerShape(4.dp))
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                            ) {
-                                Text(
-                                    text = "DELOAD",
-                                    color = deloadColor,
-                                    fontSize = 9.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Bold
-                                )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (session.source == SessionSource.HEAVY) {
+                                HeavySourcePill()
+                            }
+                            if (session.isDeload) {
+                                Box(
+                                    modifier = Modifier
+                                        .background(deloadColor.copy(alpha = 0.15f), RoundedCornerShape(4.dp))
+                                        .border(1.dp, deloadColor, RoundedCornerShape(4.dp))
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = "DELOAD",
+                                        color = deloadColor,
+                                        fontSize = 9.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                             }
                         }
                     }

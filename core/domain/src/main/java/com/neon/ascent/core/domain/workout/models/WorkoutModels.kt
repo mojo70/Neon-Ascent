@@ -2,6 +2,11 @@ package com.neon.ascent.core.domain.workout.models
 
 import java.time.Instant
 
+enum class SessionSource {
+    NATIVE,
+    HEAVY
+}
+
 data class WorkoutSession(
     val id: String,
     val date: Instant = Instant.now(),
@@ -15,7 +20,8 @@ data class WorkoutSession(
     val isDeload: Boolean = false,
     val cycleId: String? = null,
     val protocolDayType: ProtocolDayType? = null,
-    val primaryAugmentId: String? = null
+    val primaryAugmentId: String? = null,
+    val source: SessionSource = SessionSource.NATIVE
 )
 
 enum class WorkoutProtocol {

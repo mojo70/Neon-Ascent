@@ -353,6 +353,51 @@ interface WorkoutDao {
 
     @Query("SELECT * FROM augment_activations")
     fun getAllAugmentActivations(): Flow<List<AugmentActivationEntity>>
+
+    // Heavy CSV import support
+    @Upsert
+    suspend fun upsertSessions(sessions: List<WorkoutSessionEntity>)
+
+    @Query("DELETE FROM workout_sessions WHERE id IN (:sessionIds)")
+    suspend fun deleteSessionsByIds(sessionIds: List<String>)
+
+    @Query("SELECT id FROM workout_sessions WHERE source = 'HEAVY' AND id IN (:sessionIds)")
+    suspend fun getExistingHeavySessionIds(sessionIds: List<String>): List<String>
+
+    @Query("SELECT * FROM heavy_exercise_mappings")
+    suspend fun getAllHeavyExerciseMappings(): List<HeavyExerciseMappingEntity>
+
+    @Upsert
+    suspend fun upsertHeavyExerciseMappings(mappings: List<HeavyExerciseMappingEntity>)
+
+    @Transaction
+    suspend fun commitHeavyImport(
+        customExercises: List<ExerciseDefinitionEntity>,
+        mappings: List<HeavyExerciseMappingEntity>,
+        sessionIdsToDelete: List<String>,
+        sessions: List<WorkoutSessionEntity>,
+        logs: List<WorkoutLogEntity>,
+        sets: List<SetLogEntity>
+    ) {
+        customExercises.forEach { insertExerciseDefinition(it) }
+        if (mappings.isNotEmpty()) {
+            upsertHeavyExerciseMappings(mappings)
+        }
+        if (sessionIdsToDelete.isNotEmpty()) {
+            sessionIdsToDelete.chunked(500).forEach { chunk ->
+                deleteSessionsByIds(chunk)
+            }
+        }
+        if (sessions.isNotEmpty()) {
+            upsertSessions(sessions)
+        }
+        if (logs.isNotEmpty()) {
+            upsertWorkoutLogs(logs)
+        }
+        if (sets.isNotEmpty()) {
+            upsertSetLogs(sets)
+        }
+    }
 }
 
 data class SessionDateAndDeload(

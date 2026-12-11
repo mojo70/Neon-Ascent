@@ -75,7 +75,7 @@ data class RestoreResult(
 )
 
 data class NeonAscentBackupPayload(
-    val version: Int = 13,
+    val version: Int = 14,
     val exportedAt: String,
     val appVersion: String = "1.0",
     val workoutPayload: WorkoutBackupSection? = null,
@@ -255,7 +255,15 @@ data class WorkoutBackupSection(
     val augmentActivations: List<AugmentActivationDto> = emptyList(),
     val routineAugmentCrossRefs: List<RoutineAugmentCrossRefDto> = emptyList(),
     val protocolRepTargets: List<ProtocolRepTargetDto> = emptyList(),
-    val deloadWindows: List<DeloadWindowDto> = emptyList()
+    val deloadWindows: List<DeloadWindowDto> = emptyList(),
+    val heavyExerciseMappings: List<HeavyExerciseMappingDto> = emptyList()
+)
+
+data class HeavyExerciseMappingDto(
+    val normalizedTitle: String? = null,
+    val rawTitle: String? = null,
+    val exerciseId: String? = null,
+    val updatedAtEpochMs: Long = 0L
 )
 
 data class WorkoutSessionDto(
@@ -271,7 +279,8 @@ data class WorkoutSessionDto(
     val isDeload: Boolean = false,
     val cycleId: String? = null,
     val protocolDayType: String? = null,
-    val primaryAugmentId: String? = null
+    val primaryAugmentId: String? = null,
+    val source: String? = "NATIVE"
 )
 
 data class WorkoutLogDto(
@@ -545,7 +554,8 @@ data class PreferencesBackupSection(
     val isNetrunnerMode: Boolean = false,
     val isAltarTrueTextMode: Boolean = false,
     val biometricLockEnabled: Boolean = false,
-    val biometricLockTimeout: Int? = null
+    val biometricLockTimeout: Int? = null,
+    val preferNativeOverHeavy: Boolean? = true
 )
 
 data class RitesBackupSection(
