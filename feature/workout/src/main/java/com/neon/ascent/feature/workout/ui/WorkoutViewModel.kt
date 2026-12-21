@@ -8,7 +8,6 @@ import android.os.Build
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.google.gson.Gson
 import com.neon.ascent.core.common.HapticService
 import com.neon.ascent.core.domain.repository.WorkoutRepository
 import com.neon.ascent.core.domain.workout.models.*
@@ -246,6 +245,173 @@ internal fun resolveGoalRepsForSetTypeUpdate(
     }
 }
 
+private const val CYBER_CRAPP_DELOAD_GOAL_REPS = "DELOAD (RIR 3-4)"
+
+internal fun collapseSessionSetsToRoutineSets(
+    sets: List<SetLog>,
+    isDeload: Boolean = false,
+    protocol: WorkoutProtocol = WorkoutProtocol.GENERAL
+): List<RoutineSet> {
+    val templateSets = sets.filterNot { it.isLengthenedPartial || it.isLoadedStretch }
+    val clusterSets = templateSets.filter { it.clusterMiniSetIndex != null }
+    val routineSets = mutableListOf<RoutineSet>()
+    var emittedCluster = false
+    var emittedCyberCrappDeloadWorkingSet = false
+
+    fun resolvedReps(setLog: SetLog): Int {
+        return if (setLog.isCompleted) {
+            setLog.reps
+        } else {
+            setLog.goalReps?.split("-")?.firstOrNull()?.filter { it.isDigit() }?.toIntOrNull() ?: 0
+        }
+    }
+
+    templateSets.forEach { setLog ->
+        val isCyberCrappDeloadWorkingSet = isDeload &&
+            protocol == WorkoutProtocol.CYBER_CRAPP &&
+            setLog.clusterMiniSetIndex == null &&
+            setLog.type == SetType.NORMAL &&
+            setLog.goalReps == CYBER_CRAPP_DELOAD_GOAL_REPS
+
+        when {
+            isCyberCrappDeloadWorkingSet -> {
+                if (!emittedCyberCrappDeloadWorkingSet) {
+                    emittedCyberCrappDeloadWorkingSet = true
+                    routineSets.add(
+                        RoutineSet(
+                            type = SetType.REST_PAUSE,
+                            weight = setLog.weight,
+                            reps = resolvedReps(setLog),
+                            goalReps = null
+                        )
+                    )
+                }
+            }
+            setLog.clusterMiniSetIndex != null -> {
+                if (!emittedCluster) {
+                    emittedCluster = true
+                    val primaryMiniSet = clusterSets.firstOrNull { it.clusterMiniSetIndex == 1 } ?: setLog
+                    val clusterWeight = clusterSets.firstOrNull { it.weight > 0f }?.weight ?: primaryMiniSet.weight
+                    routineSets.add(
+                        RoutineSet(
+                            type = SetType.REST_PAUSE,
+                            weight = clusterWeight,
+                            reps = resolvedReps(primaryMiniSet),
+                            goalReps = primaryMiniSet.goalReps?.takeUnless { it == CYBER_CRAPP_DELOAD_GOAL_REPS }
+                        )
+                    )
+                }
+            }
+            else -> {
+                routineSets.add(
+                    RoutineSet(
+                        type = setLog.type,
+                        weight = setLog.weight,
+                        reps = resolvedReps(setLog),
+                        goalReps = setLog.goalReps?.takeUnless { it == CYBER_CRAPP_DELOAD_GOAL_REPS }
+                    )
+                )
+            }
+        }
+    }
+
+    return routineSets
+}
+
+internal fun isRoutineModifiedFromSession(
+    persistedRoutine: WorkoutRoutine,
+    currentLogs: List<Pair<WorkoutLog, List<SetLog>>>,
+    isDeload: Boolean = false
+): Boolean {
+    val routineLogs = currentLogs.filter { it.first.augmentId == null }
+
+    // 1. Check if exercises changed (added, removed, substituted, or reordered)
+    val persistedExerciseIds = persistedRoutine.exercises.map { it.exercise.id }
+    val currentExerciseIds = routineLogs.map { it.first.exerciseId }
+    if (persistedExerciseIds != currentExerciseIds) return true
+
+    // 2. Check if set counts or set types changed compared to the persisted routine definition
+    persistedRoutine.exercises.zip(routineLogs).forEach { (routineExercise, logPair) ->
+        val definedTypes = routineExercise.sets.map { it.type }
+        val currentTypes = collapseSessionSetsToRoutineSets(
+            sets = logPair.second,
+            isDeload = isDeload,
+            protocol = persistedRoutine.protocol
+        ).map { it.type }
+        if (currentTypes != definedTypes) return true
+    }
+
+    return false
+}
+
+internal fun buildUpdatedRoutineFromSession(
+    baseRoutine: WorkoutRoutine,
+    currentLogs: List<Pair<WorkoutLog, List<SetLog>>>,
+    exerciseLookup: (String) -> Exercise?,
+    isDeload: Boolean = false
+): WorkoutRoutine? {
+    if (currentLogs.isEmpty()) return null
+
+    val nonAugmentLogs = currentLogs.filter { it.first.augmentId == null }
+    val updatedExercises = nonAugmentLogs
+        .distinctBy { it.first.exerciseId }
+        .mapNotNull { (log, sets) ->
+            val exercise = exerciseLookup(log.exerciseId) ?: return@mapNotNull null
+            RoutineExercise(
+                exercise = exercise,
+                sets = collapseSessionSetsToRoutineSets(
+                    sets = sets,
+                    isDeload = isDeload,
+                    protocol = baseRoutine.protocol
+                )
+            )
+        }
+
+    if (nonAugmentLogs.isNotEmpty() && updatedExercises.isEmpty()) return null
+
+    return baseRoutine.copy(
+        exercises = updatedExercises,
+        protocol = baseRoutine.protocol,
+        isSystem = baseRoutine.isSystem,
+        isAddedToLibrary = true // Ensure modified system routines persist in user library
+    )
+}
+
+internal fun resolveResumedRoutine(
+    session: WorkoutSession,
+    persistedRoutineId: String?,
+    allRoutines: List<WorkoutRoutine>,
+    sessionLogs: List<Pair<WorkoutLog, List<SetLog>>>
+): WorkoutRoutine? {
+    if (persistedRoutineId != null) {
+        allRoutines.find { it.id == persistedRoutineId }?.let { return it }
+    }
+
+    if (session.protocol == WorkoutProtocol.CYBER_CRAPP && session.protocolDayType != null) {
+        val candidates = allRoutines.filter { routine ->
+            routine.protocol == WorkoutProtocol.CYBER_CRAPP &&
+                WorkoutRotationResolver.dayTypeForRoutine(routine) == session.protocolDayType
+        }
+        if (candidates.size == 1) return candidates.first()
+        if (candidates.size > 1 && sessionLogs.isNotEmpty()) {
+            val sessionExerciseIds = sessionLogs
+                .filter { it.first.augmentId == null }
+                .map { it.first.exerciseId }
+                .toSet()
+            return candidates
+                .map { candidate ->
+                    val overlap = candidate.exercises.count { it.exercise.id in sessionExerciseIds }
+                    candidate to overlap
+                }
+                .filter { it.second > 0 }
+                .maxByOrNull { it.second }
+                ?.first
+        }
+    }
+
+    return null
+}
+
 @HiltViewModel
 class WorkoutViewModel @Inject constructor(
     private val repository: WorkoutRepository,
@@ -266,6 +432,7 @@ class WorkoutViewModel @Inject constructor(
     private val pendingUpdates = mutableMapOf<String, SetLog>()
     private var persistLogOrderJob: kotlinx.coroutines.Job? = null
     private var hasPendingLogOrderPersist = false
+    private var pendingRoutineSaveJob: kotlinx.coroutines.Job? = null
 
     val exerciseFamilies = _uiState.map { state ->
         val query = state.exerciseSearchQuery.trim()
@@ -658,7 +825,28 @@ class WorkoutViewModel @Inject constructor(
         sessionJob?.cancel()
         sessionJob = viewModelScope.launch {
             val persistedLogId = workoutPreferencesDataStore.getActiveWorkoutLogId(session.id)
+            val persistedRoutineId = workoutPreferencesDataStore.getActiveWorkoutRoutineId(session.id)
+            val allRoutines = repository.getAllRoutines().first()
+            var restoredRoutine = persistedRoutineId?.let { id -> allRoutines.find { it.id == id } }
+            if (restoredRoutine != null) {
+                _uiState.update { current ->
+                    if (current.session?.id == session.id && current.activeRoutine == null) {
+                        current.copy(activeRoutine = restoredRoutine)
+                    } else {
+                        current
+                    }
+                }
+            }
+
             repository.getLogsForSession(session.id).collect { logs ->
+                if (restoredRoutine == null && _uiState.value.activeRoutine == null) {
+                    restoredRoutine = resolveResumedRoutine(
+                        session = session,
+                        persistedRoutineId = persistedRoutineId,
+                        allRoutines = allRoutines,
+                        sessionLogs = logs
+                    )
+                }
                 val resolvedActiveLogId = resolveActiveExerciseLogId(
                     logs = logs,
                     currentActiveLogId = _uiState.value.activeExerciseLogId,
@@ -669,6 +857,7 @@ class WorkoutViewModel @Inject constructor(
                 _uiState.update {
                     it.copy(
                         logs = logs,
+                        activeRoutine = it.activeRoutine ?: restoredRoutine,
                         isLoading = false,
                         activeExerciseLogId = resolvedActiveLogId
                     )
@@ -1930,6 +2119,7 @@ class WorkoutViewModel @Inject constructor(
         sessionJob?.cancel()
         sessionJob = viewModelScope.launch {
             workoutPreferencesDataStore.clearActiveWorkoutLogId()
+            workoutPreferencesDataStore.clearActiveWorkoutRoutineId()
             repository.saveSession(session)
             startWorkoutTimer()
             repository.getLogsForSession(session.id).collect { logs ->
@@ -2412,8 +2602,10 @@ class WorkoutViewModel @Inject constructor(
             val uiMode = if (nextDayType == ProtocolDayType.DUP_POWER) ProtocolUiMode.DYNAMIC else ProtocolUiMode.LINEAR
             
             repository.saveSession(session)
+            workoutPreferencesDataStore.setActiveWorkoutRoutineId(sessionId, providedRoutine?.id)
             _uiState.update { it.copy(
                 session = session, 
+                activeRoutine = providedRoutine,
                 previousLogs = emptyMap(), 
                 isLoading = true, 
                 currentUiMode = uiMode,
@@ -2922,6 +3114,7 @@ class WorkoutViewModel @Inject constructor(
                 protocolDayType = dayType ?: session.protocolDayType
             )
             _uiState.update { it.copy(session = hydratedSession, activeRoutine = fullRoutine) }
+            workoutPreferencesDataStore.setActiveWorkoutRoutineId(sessionId, fullRoutine.id)
             repository.saveSession(hydratedSession)
 
             val priorByExerciseId = coroutineScope {
@@ -3224,6 +3417,7 @@ class WorkoutViewModel @Inject constructor(
         viewModelScope.launch {
             repository.deleteSession(sessionId)
             workoutPreferencesDataStore.clearActiveWorkoutLogId()
+            workoutPreferencesDataStore.clearActiveWorkoutRoutineId()
             _uiState.update { it.copy(
                 session = null,
                 logs = emptyList(),
@@ -3247,19 +3441,6 @@ class WorkoutViewModel @Inject constructor(
             order = _uiState.value.logs.size,
             exerciseName = exercise.name
         )
-        
-        _uiState.update { state ->
-            val activeRoutine = state.activeRoutine
-            if (activeRoutine != null) {
-                val newRoutineExercise = RoutineExercise(
-                    exercise = exercise,
-                    sets = listOf(RoutineSet(type = SetType.REST_PAUSE))
-                )
-                state.copy(activeRoutine = activeRoutine.copy(exercises = activeRoutine.exercises + newRoutineExercise))
-            } else {
-                state
-            }
-        }
         
         viewModelScope.launch {
             repository.saveWorkoutLog(workoutLog)
@@ -3820,58 +4001,51 @@ class WorkoutViewModel @Inject constructor(
     fun dismissUncompletedSetsDialog(discard: Boolean) {
         activeSessionController.setShowUncompletedSetsDialog(false)
         if (discard) {
-            checkRoutineModificationsAndPostCheckIn(isDiscardingUncompleted = true)
+            checkRoutineModificationsAndPostCheckIn()
         }
     }
 
-    private fun checkRoutineModificationsAndPostCheckIn(isDiscardingUncompleted: Boolean = false) {
-        val activeRoutine = _uiState.value.activeRoutine
-        val currentLogs = _uiState.value.logs
-        
-        if (activeRoutine != null && checkIfRoutineModified(activeRoutine, currentLogs, isDiscardingUncompleted)) {
-            _uiState.update { it.copy(showSaveRoutineChangesDialog = true) }
-        } else {
+    private fun checkRoutineModificationsAndPostCheckIn() {
+        val state = _uiState.value
+        val activeRoutine = state.activeRoutine
+        val currentLogs = state.logs
+        val session = state.session
+
+        if (activeRoutine == null) {
             _uiState.update { it.copy(showPostWorkoutCheckIn = true) }
+            return
         }
-    }
 
-    private fun checkIfRoutineModified(
-        routine: WorkoutRoutine, 
-        currentLogs: List<Pair<WorkoutLog, List<SetLog>>>,
-        isDiscardingUncompleted: Boolean
-    ): Boolean {
-        // 1. Check if exercises changed (added, removed, or reordered)
-        val routineExerciseIds = routine.exercises.map { it.exercise.id } + routine.augments.flatMap { it.exercises }.map { it.exercise.id }
-        val currentExerciseIds = currentLogs.map { it.first.exerciseId }
-        
-        if (routineExerciseIds != currentExerciseIds) return true
-        
-        // 2. Check if set counts changed compared to routine definition
-        val routineSetsPerExercise = routine.exercises.associateBy({ it.exercise.id }, { it.sets })
-        val augmentSetsPerExercise = routine.augments.flatMap { it.exercises }.associateBy({ it.exercise.id }, { it.sets })
-        
-        val allSetsPerExercise = routineSetsPerExercise + augmentSetsPerExercise
-
-        val anySetCountChanged = currentLogs.any { (log, sets) ->
-            val effectiveSetCount = if (isDiscardingUncompleted) {
-                sets.count { it.isCompleted }
+        viewModelScope.launch {
+            // Compare against the persisted routine in Room rather than any in-memory mutated
+            // activeRoutine copy (e.g., from reordering) so all session edits are detected.
+            val persistedRoutine = repository.getAllRoutines().first().find { it.id == activeRoutine.id }
+                ?: activeRoutine
+            if (isRoutineModifiedFromSession(persistedRoutine, currentLogs, isDeload = session?.isDeload == true)) {
+                _uiState.update { it.copy(showSaveRoutineChangesDialog = true) }
             } else {
-                sets.size
+                _uiState.update { it.copy(showPostWorkoutCheckIn = true) }
             }
-            val definedSetCount = allSetsPerExercise[log.exerciseId]?.size ?: 0
-            effectiveSetCount != definedSetCount
         }
-        
-        if (anySetCountChanged) return true
-
-        return false
     }
 
     fun confirmSaveRoutineChanges(save: Boolean) {
-        if (save) {
-            saveCurrentWorkoutAsRoutineUpdate()
-        }
+        val state = _uiState.value
+        val activeRoutine = state.activeRoutine
+        val currentLogs = state.logs
+        val session = state.session
+
         _uiState.update { it.copy(showSaveRoutineChangesDialog = false, showPostWorkoutCheckIn = true) }
+
+        if (save && activeRoutine != null) {
+            pendingRoutineSaveJob = viewModelScope.launch {
+                saveCurrentWorkoutAsRoutineUpdate(
+                    activeRoutine = activeRoutine,
+                    currentLogs = currentLogs,
+                    session = session
+                )
+            }
+        }
     }
 
     fun submitPostWorkoutCheckIn(rpe: Int, jointHealth: Int) {
@@ -4085,74 +4259,42 @@ class WorkoutViewModel @Inject constructor(
         _uiState.update { it.copy(showSequenceOverrideDialog = false, pendingSequenceRoutine = null) }
     }
 
-    private fun saveCurrentWorkoutAsRoutineUpdate() {
-        val state = _uiState.value
-        val activeRoutine = state.activeRoutine ?: return
-        val currentLogs = state.logs
-        
-        // Safety check: Don't wipe the routine if for some reason we have no logs 
-        if (currentLogs.isEmpty()) return
+    private suspend fun saveCurrentWorkoutAsRoutineUpdate(
+        activeRoutine: WorkoutRoutine,
+        currentLogs: List<Pair<WorkoutLog, List<SetLog>>>,
+        session: WorkoutSession?
+    ) {
+        val availableById = _uiState.value.availableExercises.associateBy { it.id }
+        val routineById = activeRoutine.exercises.associateBy { it.exercise.id }
+        val resolvedById = mutableMapOf<String, Exercise>()
 
-        // Extract exercises and their ACTUAL completed sets
-        val updatedExercises = currentLogs
+        currentLogs
             .filter { it.first.augmentId == null }
-            .mapNotNull { (log, sets) ->
-                val exercise = activeRoutine.exercises.find { it.exercise.id == log.exerciseId }?.exercise
-                    ?: state.availableExercises.find { it.id == log.exerciseId }
-                
-                if (exercise != null) {
-                    val routineSets = mutableListOf<RoutineSet>()
-                    val clusterSets = sets.filter { it.clusterMiniSetIndex != null }
-                    
-                    sets.forEach { setLog ->
-                        if (setLog.clusterMiniSetIndex == null) {
-                            routineSets.add(
-                                RoutineSet(
-                                    type = setLog.type,
-                                    weight = setLog.weight,
-                                    reps = if (setLog.isCompleted) setLog.reps else {
-                                        setLog.goalReps?.split("-")?.firstOrNull()?.filter { it.isDigit() }?.toIntOrNull() ?: 0
-                                    },
-                                    goalReps = setLog.goalReps
-                                )
-                            )
-                        } else if (setLog.clusterMiniSetIndex == 1) {
-                            // Collapse all cluster mini-sets into a single REST_PAUSE RoutineSet
-                            val clusterWeight = clusterSets.firstOrNull()?.weight ?: setLog.weight
-                            val firstMiniSet = clusterSets.firstOrNull { it.clusterMiniSetIndex == 1 } ?: setLog
-                            routineSets.add(
-                                RoutineSet(
-                                    type = SetType.REST_PAUSE,
-                                    weight = clusterWeight,
-                                    reps = if (firstMiniSet.isCompleted) firstMiniSet.reps else {
-                                        firstMiniSet.goalReps?.split("-")?.firstOrNull()?.filter { it.isDigit() }?.toIntOrNull() ?: 0
-                                    },
-                                    goalReps = firstMiniSet.goalReps
-                                )
-                            )
-                        }
+            .forEach { (log, _) ->
+                if (!resolvedById.containsKey(log.exerciseId)) {
+                    val exercise = routineById[log.exerciseId]?.exercise
+                        ?: availableById[log.exerciseId]
+                        ?: repository.getExerciseById(log.exerciseId)
+                    if (exercise != null) {
+                        resolvedById[log.exerciseId] = exercise
                     }
-
-                    RoutineExercise(
-                        exercise = exercise,
-                        sets = routineSets
-                    )
-                } else null
+                }
             }
-        
-        val hadNonAugmentExercises = currentLogs.any { it.first.augmentId == null }
-        if (hadNonAugmentExercises && updatedExercises.isEmpty()) return
 
-        val updatedRoutine = activeRoutine.copy(
-            exercises = updatedExercises,
-            protocol = activeRoutine.protocol,
-            isSystem = activeRoutine.isSystem,
-            isAddedToLibrary = true // Ensure modified system routines persist in user library
-        )
-        
-        viewModelScope.launch {
-            repository.saveRoutine(updatedRoutine)
-            _uiState.update { it.copy(activeRoutine = updatedRoutine) }
+        val updatedRoutine = buildUpdatedRoutineFromSession(
+            baseRoutine = activeRoutine,
+            currentLogs = currentLogs,
+            exerciseLookup = { resolvedById[it] },
+            isDeload = session?.isDeload == true
+        ) ?: return
+
+        repository.saveRoutine(updatedRoutine)
+        _uiState.update { state ->
+            if (state.session?.id == session?.id) {
+                state.copy(activeRoutine = updatedRoutine)
+            } else {
+                state
+            }
         }
     }
 
@@ -4169,6 +4311,10 @@ class WorkoutViewModel @Inject constructor(
         val currentLogs = _uiState.value.logs
 
         viewModelScope.launch {
+            // Wait for any in-flight routine update triggered by the Save Changes dialog
+            pendingRoutineSaveJob?.join()
+            pendingRoutineSaveJob = null
+
             // Clean up: Remove any uncompleted sets from the database
             currentLogs.forEach { (_, sets) ->
                 sets.forEach { set ->
@@ -4285,6 +4431,7 @@ class WorkoutViewModel @Inject constructor(
             }
 
             workoutPreferencesDataStore.clearActiveWorkoutLogId()
+            workoutPreferencesDataStore.clearActiveWorkoutRoutineId()
             _uiState.update { it.copy(
                 session = null, 
                 workoutDurationSeconds = 0, 
@@ -4743,18 +4890,6 @@ class WorkoutViewModel @Inject constructor(
             
             // Immediate UI feedback to avoid race conditions when finishing
             _uiState.update { state ->
-                val activeRoutine = state.activeRoutine
-                val updatedRoutine = if (activeRoutine != null) {
-                    val updatedExercises = activeRoutine.exercises.map { re ->
-                        if (re.exercise.id == oldExerciseId) {
-                            re.copy(exercise = newExercise)
-                        } else {
-                            re
-                        }
-                    }
-                    activeRoutine.copy(exercises = updatedExercises)
-                } else null
-
                 val newLogs = state.logs.map { (log, sets) ->
                     if (log.id == updatedLog.id) {
                         updatedLog to emptyList<SetLog>() // Sets will be updated below
@@ -4762,25 +4897,10 @@ class WorkoutViewModel @Inject constructor(
                         log to sets
                     }
                 }
-                state.copy(logs = newLogs, activeRoutine = updatedRoutine ?: state.activeRoutine)
+                state.copy(logs = newLogs)
             }
 
             repository.saveWorkoutLog(updatedLog)
-
-            // Persist user routine customization for future sessions
-            val activeRoutine = _uiState.value.activeRoutine
-            if (activeRoutine != null) {
-                val customizationDtos = activeRoutine.exercises.mapIndexed { idx, re ->
-                    val exId = if (re.exercise.id == oldExerciseId) newExercise.id else re.exercise.id
-                    com.neon.ascent.core.data.local.entity.RoutineExerciseCustomizationDto(
-                        exerciseId = exId,
-                        customSetCount = re.sets.size,
-                        sortOrder = idx
-                    )
-                }
-                val json = Gson().toJson(customizationDtos)
-                repository.saveRoutineCustomization(activeRoutine.id, json)
-            }
             
             // Delete existing sets for this log as it's a new exercise
             oldSets.forEach { set ->
@@ -4904,6 +5024,10 @@ class WorkoutViewModel @Inject constructor(
     fun resetRoutineToDefaults(routineId: String) {
         viewModelScope.launch {
             repository.deleteRoutineCustomization(routineId)
+            val existing = repository.getAllRoutines().firstOrNull()?.find { it.id == routineId }
+            if (existing?.isSystem == true) {
+                repository.restoreRoutineToLibrary(routineId)
+            }
             val allRoutines = repository.getAllRoutines().firstOrNull() ?: emptyList()
             val defaultRoutine = allRoutines.find { it.id == routineId }
             if (defaultRoutine != null) {

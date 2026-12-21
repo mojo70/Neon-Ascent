@@ -40,6 +40,8 @@ class WorkoutPreferencesDataStore @Inject constructor(
         val ACCOMPLISHMENTS_RECOMPUTE_VERSION = intPreferencesKey("accomplishmentsRecomputeVersion")
         val ACTIVE_WORKOUT_SESSION_ID = stringPreferencesKey("activeWorkoutSessionId")
         val ACTIVE_WORKOUT_LOG_ID = stringPreferencesKey("activeWorkoutLogId")
+        val ACTIVE_ROUTINE_SESSION_ID = stringPreferencesKey("activeRoutineSessionId")
+        val ACTIVE_ROUTINE_ID = stringPreferencesKey("activeRoutineId")
     }
 
     private val dataStore = context.workoutDataStore
@@ -137,6 +139,34 @@ class WorkoutPreferencesDataStore @Inject constructor(
         dataStore.edit { prefs ->
             prefs.remove(Keys.ACTIVE_WORKOUT_SESSION_ID)
             prefs.remove(Keys.ACTIVE_WORKOUT_LOG_ID)
+        }
+    }
+
+    suspend fun getActiveWorkoutRoutineId(sessionId: String): String? {
+        val prefs = dataStore.data.first()
+        return if (prefs[Keys.ACTIVE_ROUTINE_SESSION_ID] == sessionId) {
+            prefs[Keys.ACTIVE_ROUTINE_ID]
+        } else {
+            null
+        }
+    }
+
+    suspend fun setActiveWorkoutRoutineId(sessionId: String, routineId: String?) {
+        dataStore.edit { prefs ->
+            if (routineId == null) {
+                prefs.remove(Keys.ACTIVE_ROUTINE_SESSION_ID)
+                prefs.remove(Keys.ACTIVE_ROUTINE_ID)
+            } else {
+                prefs[Keys.ACTIVE_ROUTINE_SESSION_ID] = sessionId
+                prefs[Keys.ACTIVE_ROUTINE_ID] = routineId
+            }
+        }
+    }
+
+    suspend fun clearActiveWorkoutRoutineId() {
+        dataStore.edit { prefs ->
+            prefs.remove(Keys.ACTIVE_ROUTINE_SESSION_ID)
+            prefs.remove(Keys.ACTIVE_ROUTINE_ID)
         }
     }
 }

@@ -193,9 +193,11 @@ class WorkoutRepositoryImpl @Inject constructor(
     override fun getAllRoutines(): Flow<List<WorkoutRoutine>> =
         combine(
             workoutDao.getAllRoutines(),
-            workoutDao.getAllRoutineCustomizations()
-        ) { list, customizations ->
+            workoutDao.getAllRoutineCustomizations(),
+            workoutDao.getExerciseDefinitions()
+        ) { list, customizations, exerciseDefinitions ->
             val custMap = customizations.associateBy { it.routineId }
+            val allExerciseMap = exerciseDefinitions.associateBy { it.id }
             list.map { r ->
                 val base = r.routine.toDomain(r.exercisesWithOrder, r.routineSets, r.augmentsWithOrder)
                 val cust = custMap[base.id]
@@ -208,17 +210,34 @@ class WorkoutRepositoryImpl @Inject constructor(
                     }.getOrNull()
                     if (!dtos.isNullOrEmpty()) {
                         val exMap = base.exercises.associateBy { it.exercise.id }
-                        val customizedExercises = dtos.mapNotNull { dto ->
-                            val existing = exMap[dto.exerciseId]
-                            if (existing != null) {
-                                if (dto.customSetCount != null && dto.customSetCount > 0) {
-                                    val newSets = List(dto.customSetCount) { idx ->
-                                        existing.sets.getOrNull(idx) ?: RoutineSet(type = SetType.NORMAL)
-                                    }
-                                    existing.copy(sets = newSets)
-                                } else existing
-                            } else null
-                        }
+                        val customizedExercises = dtos
+                            .sortedBy { it.sortOrder }
+                            .mapNotNull { dto ->
+                                val existing = exMap[dto.exerciseId]
+                                if (existing != null) {
+                                    if (dto.customSetCount != null && dto.customSetCount > 0) {
+                                        val newSets = List(dto.customSetCount) { idx ->
+                                            existing.sets.getOrNull(idx) ?: RoutineSet(type = SetType.NORMAL)
+                                        }
+                                        existing.copy(sets = newSets)
+                                    } else existing
+                                } else {
+                                    val def = allExerciseMap[dto.exerciseId]?.toDomain()
+                                    if (def != null) {
+                                        val count = dto.customSetCount?.takeIf { it > 0 } ?: 3
+                                        val fallbackSets = if (base.protocol == WorkoutProtocol.CYBER_CRAPP && count == 3) {
+                                            listOf(
+                                                RoutineSet(type = SetType.WARMUP),
+                                                RoutineSet(type = SetType.WARMUP),
+                                                RoutineSet(type = SetType.REST_PAUSE)
+                                            )
+                                        } else {
+                                            List(count) { RoutineSet(type = SetType.NORMAL) }
+                                        }
+                                        RoutineExercise(exercise = def, sets = fallbackSets)
+                                    } else null
+                                }
+                            }
                         if (customizedExercises.isNotEmpty()) {
                             base.copy(exercises = customizedExercises)
                         } else base
@@ -473,6 +492,10 @@ class WorkoutRepositoryImpl @Inject constructor(
     }
 
     override suspend fun saveRoutine(routine: WorkoutRoutine) {
+        saveRoutineInternal(routine, clearCustomization = true)
+    }
+
+    private suspend fun saveRoutineInternal(routine: WorkoutRoutine, clearCustomization: Boolean) {
         var finalRoutine = routine
         if (finalRoutine.exercises.isEmpty()) {
             val existing = workoutDao.getAllRoutines().first().find { it.routine.id == routine.id }
@@ -497,32 +520,38 @@ class WorkoutRepositoryImpl @Inject constructor(
 
         val validExerciseIds = workoutDao.getExerciseDefinitions().first().map { it.id }.toSet()
 
-        finalRoutine.exercises.forEachIndexed { index, routineExercise ->
-            if (!validExerciseIds.contains(routineExercise.exercise.id)) return@forEachIndexed
-            
-            exerciseRefs.add(RoutineExerciseCrossRef(finalRoutine.id, routineExercise.exercise.id, index))
-            
-            routineExercise.sets.forEachIndexed { setIndex, set ->
-                routineSets.add(
-                    RoutineSetEntity(
-                        id = java.util.UUID.randomUUID().toString(),
-                        routineId = finalRoutine.id,
-                        exerciseId = routineExercise.exercise.id,
-                        order = setIndex,
-                        type = set.type.name,
-                        weight = set.weight,
-                        reps = set.reps,
-                        goalReps = set.goalReps
+        finalRoutine.exercises
+            .distinctBy { it.exercise.id }
+            .filter { validExerciseIds.contains(it.exercise.id) }
+            .forEachIndexed { index, routineExercise ->
+                exerciseRefs.add(RoutineExerciseCrossRef(finalRoutine.id, routineExercise.exercise.id, index))
+
+                routineExercise.sets.forEachIndexed { setIndex, set ->
+                    routineSets.add(
+                        RoutineSetEntity(
+                            id = java.util.UUID.randomUUID().toString(),
+                            routineId = finalRoutine.id,
+                            exerciseId = routineExercise.exercise.id,
+                            order = setIndex,
+                            type = set.type.name,
+                            weight = set.weight,
+                            reps = set.reps,
+                            goalReps = set.goalReps
+                        )
                     )
-                )
+                }
             }
-        }
 
         finalRoutine.augments.forEachIndexed { index, augment ->
             augmentRefs.add(RoutineAugmentCrossRef(finalRoutine.id, augment.id, index))
         }
 
         workoutDao.insertFullRoutine(routineEntity, exerciseRefs, routineSets, augmentRefs)
+        if (clearCustomization) {
+            // Canonical routine tables now hold the authoritative exercise list, order, and sets;
+            // remove any legacy customization overlay so it cannot mask saved changes.
+            workoutDao.deleteRoutineCustomization(finalRoutine.id)
+        }
     }
 
     private suspend fun seedRoutine(routine: WorkoutRoutine) {
@@ -533,7 +562,7 @@ class WorkoutRepositoryImpl @Inject constructor(
         // unless they have been added to the library AND already have exercises
         if (existing == null || (!existing.routine.isAddedToLibrary) || (existing.exercisesWithOrder.isEmpty())) {
             val userAddedStatus = existing?.routine?.isAddedToLibrary ?: routine.isAddedToLibrary
-            saveRoutine(routine.copy(isAddedToLibrary = userAddedStatus))
+            saveRoutineInternal(routine.copy(isAddedToLibrary = userAddedStatus), clearCustomization = false)
         }
     }
 
@@ -560,6 +589,7 @@ class WorkoutRepositoryImpl @Inject constructor(
     override suspend fun restoreRoutineToLibrary(routineId: String) {
         val systemRoutine = getSystemRoutineDefinition(routineId)
         if (systemRoutine != null) {
+            workoutDao.deleteRoutineCustomization(routineId)
             workoutDao.deleteRoutine(routineId)
             saveRoutine(systemRoutine.copy(isAddedToLibrary = true))
         }

@@ -5,6 +5,7 @@ plugins {
     alias(libs.plugins.kotlin.ksp)
     alias(libs.plugins.hilt)
     id("androidx.room")
+    id("org.jetbrains.kotlin.plugin.serialization")
 }
 
 android {
@@ -31,6 +32,7 @@ dependencies {
     implementation(libs.androidx.security.crypto)
     ksp(libs.androidx.room.compiler)
     implementation(libs.gson)
+    implementation(libs.kotlinx.serialization.json)
 
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.hilt.android)
