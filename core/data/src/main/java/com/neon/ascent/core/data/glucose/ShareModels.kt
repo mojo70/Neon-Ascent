@@ -46,3 +46,12 @@ data class ShareGlucoseResponse(
     @SerialName("Value") val value: Int,
     @SerialName("Trend") val trend: String = ""
 )
+
+/**
+ * Error payload returned by Dexcom Share on fault responses (commonly HTTP 500 or 401).
+ */
+@Serializable
+data class ShareErrorResponse(
+    @SerialName("Code") val code: String? = null,
+    @SerialName("Message") val message: String? = null
+)

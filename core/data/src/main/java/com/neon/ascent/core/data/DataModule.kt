@@ -1,5 +1,8 @@
 package com.neon.ascent.core.data
 
+import com.neon.ascent.core.data.glucose.DexcomCredentialStore
+import com.neon.ascent.core.data.glucose.EncryptedDexcomCredentialStore
+import com.neon.ascent.core.data.glucose.GlucoseRepositoryImpl
 import com.neon.ascent.core.data.repository.AscensionRepositoryImpl
 import com.neon.ascent.core.data.repository.BiomarkerRepositoryImpl
 import com.neon.ascent.core.data.repository.ChronicleRepositoryImpl
@@ -11,6 +14,7 @@ import com.neon.ascent.core.data.repository.VaultRepositoryImpl
 import com.neon.ascent.core.data.repository.WorkoutRepositoryImpl
 import com.neon.ascent.core.domain.GoalRepository
 import com.neon.ascent.core.domain.SpecialRepository
+import com.neon.ascent.core.domain.glucose.GlucoseRepository
 import com.neon.ascent.core.domain.chronicle.ChronicleRepository
 import com.neon.ascent.core.domain.library.repository.LibraryRepository
 import com.neon.ascent.core.domain.repository.AscensionRepository
@@ -131,4 +135,16 @@ abstract class DataModule {
     abstract fun bindLabsFocusRepository(
         labsFocusRepositoryImpl: com.neon.ascent.core.data.repository.LabsFocusRepositoryImpl
     ): com.neon.ascent.core.domain.repository.LabsFocusRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindDexcomCredentialStore(
+        encryptedDexcomCredentialStore: EncryptedDexcomCredentialStore
+    ): DexcomCredentialStore
+
+    @Binds
+    @Singleton
+    abstract fun bindGlucoseRepository(
+        glucoseRepositoryImpl: GlucoseRepositoryImpl
+    ): GlucoseRepository
 }

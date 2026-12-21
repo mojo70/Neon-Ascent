@@ -33,6 +33,7 @@ dependencies {
     ksp(libs.androidx.room.compiler)
     implementation(libs.gson)
     implementation(libs.kotlinx.serialization.json)
+    implementation(libs.okhttp)
 
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.hilt.android)
