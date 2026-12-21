@@ -55,6 +55,7 @@ import com.neon.ascent.core.domain.goals.models.DirectiveIntakeMode
 import com.neon.ascent.core.domain.selfmap.SelfMapIntakeMode
 import com.neon.ascent.core.domain.workout.models.UnitSystem
 import com.neon.ascent.core.domain.workout.models.WorkoutLayoutMode
+import com.neon.ascent.follower.FollowerController
 
 data class BackupPreview(
     val sessionCount: Int,
@@ -86,6 +87,7 @@ class SettingsViewModel @Inject constructor(
     private val fullDataBackupRepository: FullDataBackupRepository,
     private val ritesRepository: RitesRepository,
     private val googleDriveBackupManager: GoogleDriveBackupManager,
+    private val followerController: FollowerController,
     @ApplicationContext private val context: Context
 ) : ViewModel() {
 
@@ -97,6 +99,9 @@ class SettingsViewModel @Inject constructor(
 
     private val _isHealthConnectGranted = MutableStateFlow(false)
     val isHealthConnectGranted = _isHealthConnectGranted.asStateFlow()
+
+    val isGlucoseFollowerEnabled: StateFlow<Boolean> = followerController.isEnabled
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     val backupFrequency = userPreferencesRepository.backupFrequency
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "DAILY")
@@ -727,5 +732,15 @@ class SettingsViewModel @Inject constructor(
 
     fun clearBackupToast() {
         _backupToastMessage.value = null
+    }
+
+    fun setGlucoseFollowerEnabled(enabled: Boolean, launchContext: Context = context) {
+        viewModelScope.launch {
+            if (enabled) {
+                followerController.startFollower(launchContext)
+            } else {
+                followerController.stopFollower()
+            }
+        }
     }
 }

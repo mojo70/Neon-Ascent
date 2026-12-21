@@ -83,6 +83,7 @@ fun SettingsScreen(
     val biometricLockEnabled by viewModel.isBiometricLockEnabled.collectAsState()
     val selfMapIntakeMode by viewModel.selfMapIntakeMode.collectAsState()
     val preferNativeOverHeavy by viewModel.preferNativeOverHeavy.collectAsState()
+    val glucoseFollowerEnabled by viewModel.isGlucoseFollowerEnabled.collectAsState()
     val biometricAuthManager = remember { BiometricAuthManager(context) }
 
     var showResetDialog by remember { mutableStateOf(false) }
@@ -224,6 +225,30 @@ fun SettingsScreen(
                         )
                         Text("SHARE BIOMETRICS TO BOOST STATS", color = Color.White, fontSize = 12.sp)
                     }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(24.dp))
+
+            CyberFrame(label = "GLUCOSE FOLLOWER") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ToggleSetting(
+                        label = "DEXCOM FOLLOWER SERVICE",
+                        checked = glucoseFollowerEnabled,
+                        onCheckedChange = { enabled ->
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            viewModel.setGlucoseFollowerEnabled(enabled, context)
+                        }
+                    )
+                    Text(
+                        text = if (glucoseFollowerEnabled) {
+                            "ACTIVE — Background polling and critical alarms enabled."
+                        } else {
+                            "INACTIVE — Enable to monitor Dexcom Share readings in the background."
+                        },
+                        color = Color.White.copy(alpha = 0.6f),
+                        fontSize = 11.sp
+                    )
                 }
             }
 

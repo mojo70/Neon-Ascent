@@ -8,6 +8,8 @@ import com.neon.ascent.core.data.datastore.WorkoutPreferencesDataStore
 import com.neon.ascent.core.domain.ai.AiCore
 import com.neon.ascent.core.domain.repository.WorkoutRepository
 import com.neon.ascent.data.chronicle.ChronicleImportUseCase
+import com.neon.ascent.follower.FollowerController
+import com.neon.ascent.follower.GlucoseNotificationChannels
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -34,8 +36,15 @@ class NeonAscentApplication : Application(), Configuration.Provider {
     @Inject
     lateinit var workoutPreferencesDataStore: WorkoutPreferencesDataStore
 
+    @Inject
+    lateinit var glucoseNotificationChannels: GlucoseNotificationChannels
+
+    @Inject
+    lateinit var followerController: FollowerController
+
     override fun onCreate() {
         super.onCreate()
+        glucoseNotificationChannels.createChannels()
         try {
             SQLiteDatabase.loadLibs(this)
         } catch (e: Throwable) {
@@ -64,6 +73,11 @@ class NeonAscentApplication : Application(), Configuration.Provider {
                 chronicleImportUseCase.runImport()
             } catch (e: Throwable) {
                 Log.e("NeonAscentApplication", "Failed to run Chronicle import", e)
+            }
+            try {
+                followerController.restoreIfEnabled()
+            } catch (e: Throwable) {
+                Log.e("NeonAscentApplication", "Failed to restore FollowerService", e)
             }
         }
     }

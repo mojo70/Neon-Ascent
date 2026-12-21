@@ -1,0 +1,87 @@
+package com.neon.ascent.core.data.datastore
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.neon.ascent.core.domain.alarm.AlarmRule
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import javax.inject.Inject
+import javax.inject.Singleton
+
+private val Context.followerDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "follower_preferences",
+)
+
+/**
+ * Persists Dexcom follower runtime state and alarm rule configuration in Preferences DataStore.
+ */
+@Singleton
+class FollowerPreferencesDataStore @Inject constructor(
+    @param:ApplicationContext private val context: Context,
+) {
+    private object Keys {
+        val GLUCOSE_FOLLOWER_ENABLED = booleanPreferencesKey("glucose_follower_enabled")
+        val HIGH_THRESHOLD = intPreferencesKey("alarm_high_threshold")
+        val LOW_THRESHOLD = intPreferencesKey("alarm_low_threshold")
+        val URGENT_LOW_THRESHOLD = intPreferencesKey("alarm_urgent_low_threshold")
+        val NO_DATA_TIMEOUT_MINUTES = intPreferencesKey("alarm_no_data_timeout_minutes")
+        val ALARMS_ENABLED = booleanPreferencesKey("alarm_enabled")
+        val SNOOZE_MINUTES = intPreferencesKey("alarm_snooze_minutes")
+    }
+
+    private val dataStore = context.followerDataStore
+
+    /** Emits `true` when the user has enabled the glucose follower service (persisted across process death and reboot). */
+    val glucoseFollowerEnabled: Flow<Boolean> = dataStore.data.map { prefs ->
+        prefs[Keys.GLUCOSE_FOLLOWER_ENABLED] ?: false
+    }
+
+    /** Emits the persisted [AlarmRule], falling back to default clinical thresholds. */
+    val alarmRule: Flow<AlarmRule> = dataStore.data.map { prefs ->
+        val defaults = AlarmRule()
+        AlarmRule(
+            highThreshold = prefs[Keys.HIGH_THRESHOLD] ?: defaults.highThreshold,
+            lowThreshold = prefs[Keys.LOW_THRESHOLD] ?: defaults.lowThreshold,
+            urgentLowThreshold = prefs[Keys.URGENT_LOW_THRESHOLD] ?: defaults.urgentLowThreshold,
+            noDataTimeoutMinutes = prefs[Keys.NO_DATA_TIMEOUT_MINUTES] ?: defaults.noDataTimeoutMinutes,
+            enabled = prefs[Keys.ALARMS_ENABLED] ?: defaults.enabled,
+        )
+    }
+
+    /** Emits the snooze duration in minutes (default 15 minutes). */
+    val snoozeMinutes: Flow<Int> = dataStore.data.map { prefs ->
+        (prefs[Keys.SNOOZE_MINUTES] ?: DEFAULT_SNOOZE_MINUTES).coerceAtLeast(1)
+    }
+
+    suspend fun setGlucoseFollowerEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[Keys.GLUCOSE_FOLLOWER_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setAlarmRule(rule: AlarmRule) {
+        dataStore.edit { prefs ->
+            prefs[Keys.HIGH_THRESHOLD] = rule.highThreshold
+            prefs[Keys.LOW_THRESHOLD] = rule.lowThreshold
+            prefs[Keys.URGENT_LOW_THRESHOLD] = rule.urgentLowThreshold
+            prefs[Keys.NO_DATA_TIMEOUT_MINUTES] = rule.noDataTimeoutMinutes
+            prefs[Keys.ALARMS_ENABLED] = rule.enabled
+        }
+    }
+
+    suspend fun setSnoozeMinutes(minutes: Int) {
+        dataStore.edit { prefs ->
+            prefs[Keys.SNOOZE_MINUTES] = minutes.coerceAtLeast(1)
+        }
+    }
+
+    companion object {
+        const val DEFAULT_SNOOZE_MINUTES = 15
+    }
+}

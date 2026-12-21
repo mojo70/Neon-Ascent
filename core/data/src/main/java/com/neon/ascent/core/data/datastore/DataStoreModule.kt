@@ -47,4 +47,10 @@ object DataStoreModule {
     fun provideLabsFocusPreferencesDataStore(
         @ApplicationContext context: Context
     ): LabsFocusPreferencesDataStore = LabsFocusPreferencesDataStore(context)
+
+    @Provides
+    @Singleton
+    fun provideFollowerPreferencesDataStore(
+        @ApplicationContext context: Context
+    ): FollowerPreferencesDataStore = FollowerPreferencesDataStore(context)
 }
