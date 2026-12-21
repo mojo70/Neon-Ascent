@@ -204,4 +204,35 @@ class SetTypeGoalAndOrderTest {
         assertTrue(items[2] is List<*>)
         assertEquals(listOf(rp1, rp2, rp3), items[2])
     }
+
+    @Test
+    fun `partitionFocusDisplayItems separates completed warmups while preserving original set numbers`() {
+        val base = Instant.parse("2026-12-20T21:00:00Z")
+        val w1 = SetLog(id = "w1", workoutLogId = "l1", weight = 135f, reps = 5, type = SetType.WARMUP, isCompleted = true, timestamp = base)
+        val w2 = SetLog(id = "w2", workoutLogId = "l1", weight = 225f, reps = 5, type = SetType.WARMUP, isCompleted = true, timestamp = base.plusSeconds(1))
+        val w3 = SetLog(id = "w3", workoutLogId = "l1", weight = 315f, reps = 0, type = SetType.WARMUP, isCompleted = false, timestamp = base.plusSeconds(2))
+        val p1 = SetLog(id = "p1", workoutLogId = "l1", weight = 340f, reps = 10, type = SetType.POWER, isCompleted = true, timestamp = base.plusSeconds(3))
+        val wm = SetLog(id = "wm", workoutLogId = "l1", weight = 175f, reps = 0, type = SetType.WIDOWMAKER, isCompleted = false, timestamp = base.plusSeconds(4))
+
+        val displayItems = buildFocusDisplayItems(listOf(w1, w2, w3, p1, wm), ProtocolUiMode.CLUSTER)
+        val partition = partitionFocusDisplayItems(displayItems)
+
+        assertEquals(listOf(IndexedValue(0, w1), IndexedValue(1, w2)), partition.completedWarmups)
+        assertEquals(
+            listOf(IndexedValue(2, w3), IndexedValue(3, p1), IndexedValue(4, wm)),
+            partition.remainingItems
+        )
+    }
+
+    @Test
+    fun `formatCompletedWarmupsSummary renders concise weight and rep summary`() {
+        val base = Instant.parse("2026-12-20T21:00:00Z")
+        val sets = listOf(
+            SetLog(id = "w1", workoutLogId = "l1", weight = 135f, reps = 5, type = SetType.WARMUP, isCompleted = true, timestamp = base),
+            SetLog(id = "w2", workoutLogId = "l1", weight = 227.5f, reps = 3, type = SetType.WARMUP, isCompleted = true, timestamp = base.plusSeconds(1)),
+            SetLog(id = "w3", workoutLogId = "l1", weight = 0f, reps = 10, type = SetType.WARMUP, isCompleted = true, timestamp = base.plusSeconds(2))
+        )
+
+        assertEquals("135×5 · 227.5×3 · 10r", formatCompletedWarmupsSummary(sets))
+    }
 }
