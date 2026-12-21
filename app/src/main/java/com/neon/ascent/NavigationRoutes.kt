@@ -193,4 +193,7 @@ sealed interface Screen {
         val initialFamilyId: String? = null,
         val highlightExerciseId: String? = null
     ) : Screen
+
+    @Serializable
+    data object Glucose : Screen
 }

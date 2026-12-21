@@ -1,6 +1,7 @@
 package com.neon.ascent.di
 
 import com.neon.ascent.core.data.local.dao.OperativeProfileDao
+import com.neon.ascent.core.domain.glucose.GlucoseFollowerController
 import com.neon.ascent.core.domain.repository.AscensionRepository
 import com.neon.ascent.core.domain.repository.FullDataBackupRepository
 import com.neon.ascent.core.domain.repository.MeasurementUnitRepository
@@ -16,6 +17,7 @@ import com.neon.ascent.data.repository.TaskRepository
 import com.neon.ascent.data.repository.UserPreferencesRepository
 import com.neon.ascent.data.repository.UserStoryRepository
 import com.neon.ascent.feature.dashboard.MemoryPalaceManager
+import com.neon.ascent.follower.FollowerController
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -65,4 +67,10 @@ object RepositoryModule {
     fun provideMeasurementUnitRepository(
         userPreferencesRepository: UserPreferencesRepository
     ): MeasurementUnitRepository = userPreferencesRepository
+
+    @Provides
+    @Singleton
+    fun provideGlucoseFollowerController(
+        impl: FollowerController
+    ): GlucoseFollowerController = impl
 }

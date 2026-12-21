@@ -91,6 +91,7 @@ import com.neon.ascent.feature.lore.LoreScreenContent
 import com.neon.ascent.feature.lore.LoreViewModel
 import com.neon.ascent.feature.codex.ui.CodexScreen
 import com.neon.ascent.feature.codex.ui.CodexViewModel
+import com.neon.ascent.feature.glucose.ui.GlucoseScreen
 import com.neon.ascent.feature.notifications.ui.NeuralPingPermissionScreen
 import com.neon.ascent.feature.notifications.ui.NotificationPermissionViewModel
 import com.neon.ascent.feature.notifications.ui.NotificationPreferencesScreen
@@ -705,7 +706,16 @@ fun AppNavigation(
                 },
                 onNavigateToHealthPreferences = {
                     navController.navigate(Screen.HealthPreferences)
+                },
+                onNavigateToGlucose = {
+                    navController.navigate(Screen.Glucose)
                 }
+            )
+        }
+
+        composable<Screen.Glucose> {
+            GlucoseScreen(
+                onBack = { navController.popBackStack() }
             )
         }
 

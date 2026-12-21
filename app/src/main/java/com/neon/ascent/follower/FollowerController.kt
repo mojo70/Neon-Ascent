@@ -3,6 +3,8 @@ package com.neon.ascent.follower
 import android.content.Context
 import android.util.Log
 import com.neon.ascent.core.data.datastore.FollowerPreferencesDataStore
+import com.neon.ascent.core.domain.alarm.AlarmReason
+import com.neon.ascent.core.domain.glucose.GlucoseFollowerController
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -18,10 +20,27 @@ class FollowerController @Inject constructor(
     private val followerPreferencesDataStore: FollowerPreferencesDataStore,
     private val batteryOptimizationHelper: BatteryOptimizationHelper,
     private val exactAlarmScheduler: ExactAlarmScheduler,
-) {
+) : GlucoseFollowerController {
 
     /** Observable DataStore flag (`glucose_follower_enabled`) indicating whether monitoring is enabled. */
     val isEnabled: Flow<Boolean> = followerPreferencesDataStore.glucoseFollowerEnabled
+
+    override val isFollowing: Flow<Boolean>
+        get() = isEnabled
+
+    override suspend fun startFollowing() {
+        startFollower()
+    }
+
+    override suspend fun stopFollowing() {
+        stopFollower()
+    }
+
+    override suspend fun snoozeAlarm(minutes: Int, reason: AlarmReason?) {
+        val clampedMinutes = minutes.coerceAtLeast(1)
+        if (!followerPreferencesDataStore.glucoseFollowerEnabled.first()) return
+        FollowerService.snooze(context = context, minutes = clampedMinutes, reason = reason)
+    }
 
     /**
      * Enables persistent glucose monitoring:

@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.neon.ascent.core.domain.alarm.AlarmRule
+import com.neon.ascent.core.domain.glucose.GlucoseAlarmPreferences
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -24,7 +25,7 @@ private val Context.followerDataStore: DataStore<Preferences> by preferencesData
 @Singleton
 class FollowerPreferencesDataStore @Inject constructor(
     @param:ApplicationContext private val context: Context,
-) {
+) : GlucoseAlarmPreferences {
     private object Keys {
         val GLUCOSE_FOLLOWER_ENABLED = booleanPreferencesKey("glucose_follower_enabled")
         val HIGH_THRESHOLD = intPreferencesKey("alarm_high_threshold")
@@ -43,7 +44,7 @@ class FollowerPreferencesDataStore @Inject constructor(
     }
 
     /** Emits the persisted [AlarmRule], falling back to default clinical thresholds. */
-    val alarmRule: Flow<AlarmRule> = dataStore.data.map { prefs ->
+    override val alarmRule: Flow<AlarmRule> = dataStore.data.map { prefs ->
         val defaults = AlarmRule()
         AlarmRule(
             highThreshold = prefs[Keys.HIGH_THRESHOLD] ?: defaults.highThreshold,
@@ -55,7 +56,7 @@ class FollowerPreferencesDataStore @Inject constructor(
     }
 
     /** Emits the snooze duration in minutes (default 15 minutes). */
-    val snoozeMinutes: Flow<Int> = dataStore.data.map { prefs ->
+    override val snoozeMinutes: Flow<Int> = dataStore.data.map { prefs ->
         (prefs[Keys.SNOOZE_MINUTES] ?: DEFAULT_SNOOZE_MINUTES).coerceAtLeast(1)
     }
 
@@ -65,7 +66,7 @@ class FollowerPreferencesDataStore @Inject constructor(
         }
     }
 
-    suspend fun setAlarmRule(rule: AlarmRule) {
+    override suspend fun setAlarmRule(rule: AlarmRule) {
         dataStore.edit { prefs ->
             prefs[Keys.HIGH_THRESHOLD] = rule.highThreshold
             prefs[Keys.LOW_THRESHOLD] = rule.lowThreshold
@@ -75,7 +76,7 @@ class FollowerPreferencesDataStore @Inject constructor(
         }
     }
 
-    suspend fun setSnoozeMinutes(minutes: Int) {
+    override suspend fun setSnoozeMinutes(minutes: Int) {
         dataStore.edit { prefs ->
             prefs[Keys.SNOOZE_MINUTES] = minutes.coerceAtLeast(1)
         }

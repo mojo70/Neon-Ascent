@@ -456,5 +456,21 @@ class FollowerService : Service() {
                 context.stopService(Intent(context, FollowerService::class.java))
             }
         }
+
+        /** Requests snoozing the active alarm on a running [FollowerService]. */
+        fun snooze(context: Context, minutes: Int, reason: AlarmReason? = null) {
+            val intent = Intent(context, FollowerService::class.java).apply {
+                action = ACTION_SNOOZE
+                putExtra(EXTRA_SNOOZE_MINUTES, minutes.coerceAtLeast(1))
+                if (reason != null) {
+                    putExtra(EXTRA_ALARM_REASON, reason.name)
+                }
+            }
+            try {
+                context.startService(intent)
+            } catch (e: IllegalStateException) {
+                Log.w(TAG, "Unable to dispatch snooze intent to FollowerService", e)
+            }
+        }
     }
 }

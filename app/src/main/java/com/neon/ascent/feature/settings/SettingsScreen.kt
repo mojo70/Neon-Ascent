@@ -76,7 +76,8 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onResetComplete: () -> Unit,
     onDeepNodeUnlock: () -> Unit,
-    onNavigateToHealthPreferences: () -> Unit = {}
+    onNavigateToHealthPreferences: () -> Unit = {},
+    onNavigateToGlucose: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -249,6 +250,25 @@ fun SettingsScreen(
                         color = Color.White.copy(alpha = 0.6f),
                         fontSize = 11.sp
                     )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Button(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onNavigateToGlucose()
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .clip(CyberButtonShape)
+                            .border(1.dp, Color(0xFF00FF9C), CyberButtonShape),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1A1A1A))
+                    ) {
+                        Text(
+                            "OPEN GLUCOSE MONITOR",
+                            color = Color(0xFF00FF9C),
+                            fontWeight = FontWeight.Black
+                        )
+                    }
                 }
             }
 

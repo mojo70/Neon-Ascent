@@ -1,6 +1,7 @@
 package com.neon.ascent.core.data.datastore
 
 import android.content.Context
+import com.neon.ascent.core.domain.glucose.GlucoseAlarmPreferences
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -53,4 +54,10 @@ object DataStoreModule {
     fun provideFollowerPreferencesDataStore(
         @ApplicationContext context: Context
     ): FollowerPreferencesDataStore = FollowerPreferencesDataStore(context)
+
+    @Provides
+    @Singleton
+    fun provideGlucoseAlarmPreferences(
+        followerPreferencesDataStore: FollowerPreferencesDataStore
+    ): GlucoseAlarmPreferences = followerPreferencesDataStore
 }
