@@ -1,5 +1,8 @@
 package com.neon.ascent.feature.workout.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -878,6 +881,142 @@ internal fun resolveFocusSelectedIndex(
     return currentIndex.coerceIn(0, lastIndex) to pendingTargetIndex
 }
 
+internal fun buildFocusDisplayItems(
+    sets: List<SetLog>,
+    uiMode: ProtocolUiMode
+): List<Any> {
+    val isCCMode = uiMode == ProtocolUiMode.CLUSTER
+    val warmupSets = sets.filter { it.type == SetType.WARMUP && it.clusterMiniSetIndex == null }
+    val nonWarmupSets = sets.filterNot { it.type == SetType.WARMUP && it.clusterMiniSetIndex == null }
+
+    val items = mutableListOf<Any>()
+    items.addAll(warmupSets)
+
+    var handledCluster = false
+    nonWarmupSets.forEach { set ->
+        if ((isCCMode || set.clusterMiniSetIndex != null) &&
+            (set.clusterMiniSetIndex != null || set.type == SetType.PARTIAL || set.type == SetType.STRETCH || set.type == SetType.REST_PAUSE)
+        ) {
+            if (!handledCluster) {
+                val clusterGroup = nonWarmupSets.filter {
+                    it.clusterMiniSetIndex != null || it.type == SetType.PARTIAL || it.type == SetType.STRETCH || it.type == SetType.REST_PAUSE
+                }
+                if (clusterGroup.isNotEmpty()) {
+                    items.add(clusterGroup)
+                    handledCluster = true
+                }
+            }
+        } else {
+            items.add(set)
+        }
+    }
+    return items
+}
+
+internal data class FocusDisplayPartition(
+    val completedWarmups: List<IndexedValue<SetLog>>,
+    val remainingItems: List<IndexedValue<Any>>
+)
+
+internal fun partitionFocusDisplayItems(
+    displayItems: List<Any>
+): FocusDisplayPartition {
+    val completedWarmups = mutableListOf<IndexedValue<SetLog>>()
+    val remainingItems = mutableListOf<IndexedValue<Any>>()
+
+    displayItems.forEachIndexed { index, item ->
+        if (item is SetLog && item.type == SetType.WARMUP && item.isCompleted) {
+            completedWarmups.add(IndexedValue(index, item))
+        } else {
+            remainingItems.add(IndexedValue(index, item))
+        }
+    }
+    return FocusDisplayPartition(
+        completedWarmups = completedWarmups,
+        remainingItems = remainingItems
+    )
+}
+
+internal fun formatCompletedWarmupsSummary(completedWarmups: List<SetLog>): String =
+    completedWarmups.joinToString(" · ") { set ->
+        val weightStr = if (set.weight % 1f == 0f) set.weight.toInt().toString() else set.weight.toString()
+        when {
+            set.weight > 0f && set.reps > 0 -> "${weightStr}×${set.reps}"
+            set.weight > 0f -> "${weightStr}lb"
+            set.reps > 0 -> "${set.reps}r"
+            else -> "DONE"
+        }
+    }
+
+@Composable
+private fun FocusCompletedWarmupsBanner(
+    completedWarmups: List<SetLog>,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val theme = LocalNeonTheme.current
+    val accentColor = when (theme.mode) {
+        VisualMode.STEVE -> Color(0xFF4CD964)
+        VisualMode.PILOT -> theme.accent
+        else -> Color(0xFF00FF9C)
+    }
+    val containerBg = when (theme.mode) {
+        VisualMode.STEVE -> Color(0xFF1B5E20).copy(alpha = 0.25f)
+        VisualMode.PILOT -> theme.accent.copy(alpha = 0.20f)
+        else -> Color(0xFF00FF9C).copy(alpha = 0.12f)
+    }
+    val summary = remember(completedWarmups) { formatCompletedWarmupsSummary(completedWarmups) }
+    val countLabel = if (completedWarmups.size == 1) "1 WARMUP" else "${completedWarmups.size} WARMUPS"
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable(onClick = onToggle),
+        color = containerBg,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.5f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.Check,
+                contentDescription = null,
+                tint = accentColor,
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                text = countLabel,
+                color = if (theme.mode == VisualMode.STEVE) theme.ink else Color(0xFFFFA500),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Black,
+                fontFamily = FontFamily.Monospace
+            )
+            Text(
+                text = summary,
+                color = theme.ink.copy(alpha = 0.85f),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Icon(
+                imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                contentDescription = if (expanded) "Collapse completed warmups" else "Expand completed warmups",
+                tint = theme.inkMuted,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FocusWorkoutContent(
@@ -941,32 +1080,37 @@ fun FocusWorkoutContent(
         } else ""
     }
 
-    // Active set for quick adjustments
-    val activeUncompletedSet = sets.find { !it.isCompleted } ?: sets.lastOrNull()
     var activeFieldEditor by remember { mutableStateOf<FieldEditor?>(null) }
     val focusManager = LocalFocusManager.current
 
-    // Grouping sets for display (so Rest-Pause / Cluster mini-sets are grouped into 1 set row)
+    // Grouping sets for display: warmups first (matching Classic mode), with Rest-Pause / Cluster mini-sets grouped into 1 row
     val displayItems = remember(sets, uiState.currentUiMode) {
-        val items = mutableListOf<Any>()
-        var handledCluster = false
-        val isCCMode = uiState.currentUiMode == ProtocolUiMode.CLUSTER
-        
-        sets.forEach { set ->
-            if ((isCCMode || set.clusterMiniSetIndex != null) && (set.clusterMiniSetIndex != null || set.type == SetType.PARTIAL || set.type == SetType.STRETCH || set.type == SetType.REST_PAUSE)) {
-                if (!handledCluster) {
-                    val clusterGroup = sets.filter { it.clusterMiniSetIndex != null || it.type == SetType.PARTIAL || it.type == SetType.STRETCH || it.type == SetType.REST_PAUSE }
-                    if (clusterGroup.isNotEmpty()) {
-                        items.add(clusterGroup)
-                        handledCluster = true
-                    }
-                }
-            } else {
-                items.add(set)
+        buildFocusDisplayItems(sets, uiState.currentUiMode)
+    }
+    val focusPartition = remember(displayItems) {
+        partitionFocusDisplayItems(displayItems)
+    }
+    var completedWarmupsExpanded by remember(log.id) { mutableStateOf(false) }
+    var previousCompletedWarmupCount by remember(log.id) { mutableIntStateOf(focusPartition.completedWarmups.size) }
+    LaunchedEffect(focusPartition.completedWarmups.size) {
+        if (focusPartition.completedWarmups.size > previousCompletedWarmupCount) {
+            completedWarmupsExpanded = false
+            activeFieldEditor = null
+        }
+        previousCompletedWarmupCount = focusPartition.completedWarmups.size
+    }
+
+    // Active set for quick adjustments (matches visible set order)
+    val orderedSets = remember(displayItems) {
+        displayItems.flatMap { item ->
+            when (item) {
+                is SetLog -> listOf(item)
+                is List<*> -> item.filterIsInstance<SetLog>()
+                else -> emptyList()
             }
         }
-        items
     }
+    val activeUncompletedSet = orderedSets.find { !it.isCompleted } ?: orderedSets.lastOrNull()
 
     Column(modifier = Modifier.fillMaxSize().imePadding()) {
         // High-Visibility Exercise Header
@@ -1058,8 +1202,61 @@ fun FocusWorkoutContent(
                 modifier = Modifier.padding(bottom = 12.dp)
             )
 
-            // High-Visibility Set Cards List
-            displayItems.forEachIndexed { index, item ->
+            // Helper renderer for a single SetLog row in Focus Mode
+            val renderFocusSetRow: @Composable (Int, SetLog) -> Unit = { displayIndex, s ->
+                key(s.id) {
+                    val prevTypeSets = previousSets.filter { it.type == s.type && it.clusterMiniSetIndex == null }
+                    val workSetsOfType = sets.filter { it.type == s.type && it.clusterMiniSetIndex == null }
+                    val setTypeIndex = workSetsOfType.indexOfFirst { it.id == s.id }
+                    val prevWork = if (setTypeIndex >= 0) prevTypeSets.getOrNull(setTypeIndex) else null
+                    val workPrevText = if (prevWork != null && prevWork.weight > 0) {
+                        if (prevWork.reps > 0) "${prevWork.weight.toInt()} × ${prevWork.reps}" else "${prevWork.weight.toInt()}lbs"
+                    } else "-"
+
+                    val goalText = s.goalReps ?: s.prescribedReps?.let { "${it}r @ ${s.prescribedWeight?.toInt() ?: 0}lb" }
+
+                    FocusSetLogRow(
+                        setNumber = displayIndex + 1,
+                        set = s,
+                        previousData = workPrevText,
+                        goalData = goalText,
+                        previousWeight = prevWork?.weight,
+                        previousReps = prevWork?.reps,
+                        useCustomNumpad = uiState.useCustomNumpadInFocusMode,
+                        onUpdateWeight = { viewModel.updateSet(s, weight = it) },
+                        onUpdateReps = { viewModel.updateSet(s, reps = it) },
+                        onCompleteToggle = { viewModel.updateSet(s, isCompleted = !s.isCompleted) },
+                        onSetLabelClick = { showSetTypeSelector = s },
+                        onRegisterWeightEditor = { editor -> activeFieldEditor = editor },
+                        onRegisterRepsEditor = { editor -> activeFieldEditor = editor },
+                        modifier = Modifier.padding(vertical = 4.dp)
+                    )
+                }
+            }
+
+            // Completed Warmup Sets (collapsed by default once completed to maximize working-set room)
+            if (focusPartition.completedWarmups.isNotEmpty()) {
+                FocusCompletedWarmupsBanner(
+                    completedWarmups = focusPartition.completedWarmups.map { it.value },
+                    expanded = completedWarmupsExpanded,
+                    onToggle = { completedWarmupsExpanded = !completedWarmupsExpanded },
+                    modifier = Modifier.padding(vertical = 4.dp)
+                )
+                AnimatedVisibility(
+                    visible = completedWarmupsExpanded,
+                    enter = expandVertically(),
+                    exit = shrinkVertically()
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        focusPartition.completedWarmups.forEach { (displayIndex, warmupSet) ->
+                            renderFocusSetRow(displayIndex, warmupSet)
+                        }
+                    }
+                }
+            }
+
+            // High-Visibility Set Cards List (remaining uncompleted warmups & working sets)
+            focusPartition.remainingItems.forEach { (index, item) ->
                 if (item is List<*>) {
                     @Suppress("UNCHECKED_CAST")
                     val clusterSets = item as List<SetLog>
@@ -1083,35 +1280,7 @@ fun FocusWorkoutContent(
                         )
                     }
                 } else if (item is SetLog) {
-                    val s = item
-                    key(s.id) {
-                        val prevTypeSets = previousSets.filter { it.type == s.type && it.clusterMiniSetIndex == null }
-                        val workSetsOfType = sets.filter { it.type == s.type && it.clusterMiniSetIndex == null }
-                        val setTypeIndex = workSetsOfType.indexOfFirst { it.id == s.id }
-                        val prevWork = if (setTypeIndex >= 0) prevTypeSets.getOrNull(setTypeIndex) else null
-                        val workPrevText = if (prevWork != null && prevWork.weight > 0) {
-                            if (prevWork.reps > 0) "${prevWork.weight.toInt()} × ${prevWork.reps}" else "${prevWork.weight.toInt()}lbs"
-                        } else "-"
-
-                        val goalText = s.goalReps ?: s.prescribedReps?.let { "${it}r @ ${s.prescribedWeight?.toInt() ?: 0}lb" }
-
-                        FocusSetLogRow(
-                            setNumber = index + 1,
-                            set = s,
-                            previousData = workPrevText,
-                            goalData = goalText,
-                            previousWeight = prevWork?.weight,
-                            previousReps = prevWork?.reps,
-                            useCustomNumpad = uiState.useCustomNumpadInFocusMode,
-                            onUpdateWeight = { viewModel.updateSet(s, weight = it) },
-                            onUpdateReps = { viewModel.updateSet(s, reps = it) },
-                            onCompleteToggle = { viewModel.updateSet(s, isCompleted = !s.isCompleted) },
-                            onSetLabelClick = { showSetTypeSelector = s },
-                            onRegisterWeightEditor = { editor -> activeFieldEditor = editor },
-                            onRegisterRepsEditor = { editor -> activeFieldEditor = editor },
-                            modifier = Modifier.padding(vertical = 4.dp)
-                        )
-                    }
+                    renderFocusSetRow(index, item)
                 }
             }
 

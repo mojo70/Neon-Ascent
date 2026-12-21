@@ -181,6 +181,35 @@ internal fun WorkoutUiState.withEmptyWorkoutStarted(session: WorkoutSession): Wo
         workoutPhase = RestPausePhase.NOT_ACTIVE
     )
 
+internal fun resolveGoalRepsForSetTypeUpdate(
+    currentType: SetType,
+    currentGoalReps: String?,
+    newType: SetType?,
+    explicitGoalReps: String?,
+    protocol: WorkoutProtocol,
+    exercise: Exercise?,
+    afterWeightJump: Boolean = false,
+    targets: List<ProtocolRepTarget> = emptyList(),
+    isDeload: Boolean = false
+): String? {
+    if (explicitGoalReps != null) return explicitGoalReps
+    if (newType == null || newType == currentType) return currentGoalReps
+
+    return when {
+        newType == SetType.WIDOWMAKER -> "20"
+        isDeload && newType == SetType.REST_PAUSE -> "DELOAD (RIR 3-4)"
+        exercise != null -> CyberCrappRules.resolve(
+            protocol = protocol,
+            exercise = exercise,
+            setType = newType,
+            afterWeightJump = afterWeightJump,
+            targets = targets
+        ).label
+        newType == SetType.WARMUP -> CyberCrappRules.WARMUP_REP_RANGE
+        else -> currentGoalReps
+    }
+}
+
 @HiltViewModel
 class WorkoutViewModel @Inject constructor(
     private val repository: WorkoutRepository,
@@ -750,6 +779,10 @@ class WorkoutViewModel @Inject constructor(
     }
 
     fun updateRoutineExerciseSet(routineExercise: RoutineExercise, setIndex: Int, type: SetType? = null, weight: Float? = null, reps: Int? = null, goalReps: String? = null) {
+        val stateSnapshot = _uiState.value
+        val editingProtocol = stateSnapshot.routines.find { it.id == stateSnapshot.editingRoutineId }?.protocol
+            ?: stateSnapshot.userProfile?.activeProtocol
+            ?: WorkoutProtocol.GENERAL
         val updateFunc = { exercises: List<RoutineExercise> ->
             exercises.map { re ->
                 if (re === routineExercise) {
@@ -757,11 +790,15 @@ class WorkoutViewModel @Inject constructor(
                     if (setIndex in updatedSets.indices) {
                         val currentSet = updatedSets[setIndex]
                         val newType = type ?: currentSet.type
-                        val newGoalReps = if (type == SetType.WIDOWMAKER && currentSet.type != SetType.WIDOWMAKER) {
-                            "20"
-                        } else {
-                            goalReps ?: currentSet.goalReps
-                        }
+                        val newGoalReps = resolveGoalRepsForSetTypeUpdate(
+                            currentType = currentSet.type,
+                            currentGoalReps = currentSet.goalReps,
+                            newType = type,
+                            explicitGoalReps = goalReps,
+                            protocol = editingProtocol,
+                            exercise = re.exercise,
+                            targets = stateSnapshot.repTargets
+                        )
 
                         updatedSets[setIndex] = currentSet.copy(
                             type = newType,
@@ -3381,11 +3418,27 @@ class WorkoutViewModel @Inject constructor(
     fun updateSet(setLog: SetLog, weight: Float? = null, reps: Int? = null, type: SetType? = null, goalReps: String? = null, isCompleted: Boolean? = null, rir: Int? = null) {
         val currentBase = pendingUpdates[setLog.id] ?: setLog
         val newType = type ?: currentBase.type
-        val newGoalReps = if (type == SetType.WIDOWMAKER && currentBase.type != SetType.WIDOWMAKER) {
-            "20"
-        } else {
-            goalReps ?: currentBase.goalReps
+        val typeChanged = type != null && type != currentBase.type
+        val stateSnapshot = _uiState.value
+        val parentLog = if (typeChanged) {
+            stateSnapshot.logs.find { it.first.id == currentBase.workoutLogId }?.first
+        } else null
+        val exercise = parentLog?.let { log ->
+            stateSnapshot.availableExercises.find { it.id == log.exerciseId }
         }
+        val progressionState = parentLog?.let { stateSnapshot.progressionStates[it.exerciseId] }
+        val afterWeightJump = progressionState != null && progressionState.bestClusterReps == 0 && progressionState.currentWeight > 0
+        val newGoalReps = resolveGoalRepsForSetTypeUpdate(
+            currentType = currentBase.type,
+            currentGoalReps = currentBase.goalReps,
+            newType = type,
+            explicitGoalReps = goalReps,
+            protocol = stateSnapshot.session?.protocol ?: WorkoutProtocol.GENERAL,
+            exercise = exercise,
+            afterWeightJump = afterWeightJump,
+            targets = stateSnapshot.repTargets,
+            isDeload = stateSnapshot.session?.isDeload == true
+        )
 
         // If changing AWAY from RestPause, clear the index
         val newClusterIndex = if (type != null && type != SetType.REST_PAUSE) {
@@ -3404,6 +3457,10 @@ class WorkoutViewModel @Inject constructor(
             reps = reps ?: currentBase.reps,
             type = newType,
             goalReps = newGoalReps,
+            prescribedWeight = if (typeChanged) null else currentBase.prescribedWeight,
+            prescribedReps = if (typeChanged) null else currentBase.prescribedReps,
+            percentOfMax = if (typeChanged) null else currentBase.percentOfMax,
+            isAmrap = if (typeChanged) false else currentBase.isAmrap,
             isCompleted = targetIsCompleted,
             rir = rir ?: currentBase.rir,
             clusterMiniSetIndex = newClusterIndex
