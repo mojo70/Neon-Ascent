@@ -10,6 +10,7 @@ import com.neon.ascent.core.domain.workout.models.CyberCrappRotationMode
 import com.neon.ascent.core.domain.workout.models.WorkoutLayoutMode
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -37,6 +38,8 @@ class WorkoutPreferencesDataStore @Inject constructor(
         val CYBER_CRAPP_ROTATION_MODE = stringPreferencesKey("cyberCrappRotationMode")
         val PREFER_NATIVE_OVER_HEAVY = booleanPreferencesKey("preferNativeOverHeavy")
         val ACCOMPLISHMENTS_RECOMPUTE_VERSION = intPreferencesKey("accomplishmentsRecomputeVersion")
+        val ACTIVE_WORKOUT_SESSION_ID = stringPreferencesKey("activeWorkoutSessionId")
+        val ACTIVE_WORKOUT_LOG_ID = stringPreferencesKey("activeWorkoutLogId")
     }
 
     private val dataStore = context.workoutDataStore
@@ -106,6 +109,34 @@ class WorkoutPreferencesDataStore @Inject constructor(
     suspend fun setAccomplishmentsRecomputeVersion(version: Int) {
         dataStore.edit { prefs ->
             prefs[Keys.ACCOMPLISHMENTS_RECOMPUTE_VERSION] = version
+        }
+    }
+
+    suspend fun getActiveWorkoutLogId(sessionId: String): String? {
+        val prefs = dataStore.data.first()
+        return if (prefs[Keys.ACTIVE_WORKOUT_SESSION_ID] == sessionId) {
+            prefs[Keys.ACTIVE_WORKOUT_LOG_ID]
+        } else {
+            null
+        }
+    }
+
+    suspend fun setActiveWorkoutLogId(sessionId: String, logId: String?) {
+        dataStore.edit { prefs ->
+            if (logId == null) {
+                prefs.remove(Keys.ACTIVE_WORKOUT_SESSION_ID)
+                prefs.remove(Keys.ACTIVE_WORKOUT_LOG_ID)
+            } else {
+                prefs[Keys.ACTIVE_WORKOUT_SESSION_ID] = sessionId
+                prefs[Keys.ACTIVE_WORKOUT_LOG_ID] = logId
+            }
+        }
+    }
+
+    suspend fun clearActiveWorkoutLogId() {
+        dataStore.edit { prefs ->
+            prefs.remove(Keys.ACTIVE_WORKOUT_SESSION_ID)
+            prefs.remove(Keys.ACTIVE_WORKOUT_LOG_ID)
         }
     }
 }

@@ -1026,21 +1026,39 @@ fun FocusWorkoutContent(
     onViewInCodex: (String) -> Unit
 ) {
     val theme = LocalNeonTheme.current
-    var selectedIndex by remember(uiState.session?.id) { mutableIntStateOf(0) }
     var pendingTargetIndex by remember(uiState.session?.id) { mutableStateOf<Int?>(null) }
     var showExercisePicker by remember { mutableStateOf(false) }
     var showAugmentPicker by remember { mutableStateOf(false) }
     var exerciseToReplace by remember { mutableStateOf<WorkoutLog?>(null) }
     val exerciseFamilies by viewModel.exerciseFamilies.collectAsState()
 
-    LaunchedEffect(uiState.logs.size) {
+    val resolvedActiveLogId = remember(uiState.logs, uiState.activeExerciseLogId, uiState.lastCompletedSetId) {
+        resolveActiveExerciseLogId(
+            logs = uiState.logs,
+            currentActiveLogId = uiState.activeExerciseLogId,
+            lastCompletedSetId = uiState.lastCompletedSetId
+        )
+    }
+    val selectedIndex = remember(uiState.logs, resolvedActiveLogId) {
+        if (resolvedActiveLogId == null) 0
+        else uiState.logs.indexOfFirst { it.first.id == resolvedActiveLogId }.coerceAtLeast(0)
+    }
+
+    LaunchedEffect(uiState.logs.size, pendingTargetIndex) {
+        if (uiState.logs.isEmpty()) {
+            pendingTargetIndex = null
+            return@LaunchedEffect
+        }
         val (resolvedIndex, remainingTarget) = resolveFocusSelectedIndex(
             currentIndex = selectedIndex,
             pendingTargetIndex = pendingTargetIndex,
             logCount = uiState.logs.size
         )
-        selectedIndex = resolvedIndex
         pendingTargetIndex = remainingTarget
+        val targetLogId = uiState.logs.getOrNull(resolvedIndex)?.first?.id
+        if (targetLogId != null && targetLogId != uiState.activeExerciseLogId) {
+            viewModel.setActiveExerciseLog(targetLogId)
+        }
     }
 
     if (uiState.logs.isEmpty()) {
@@ -1120,8 +1138,16 @@ fun FocusWorkoutContent(
             totalExercises = uiState.logs.size,
             equipmentTag = exercise?.equipment?.firstOrNull(),
             variantTitle = variantTitle,
-            onPreviousExercise = { if (safeIndex > 0) selectedIndex = safeIndex - 1 },
-            onNextExercise = { if (safeIndex < uiState.logs.lastIndex) selectedIndex = safeIndex + 1 },
+            onPreviousExercise = {
+                if (safeIndex > 0) {
+                    viewModel.setActiveExerciseLog(uiState.logs[safeIndex - 1].first.id)
+                }
+            },
+            onNextExercise = {
+                if (safeIndex < uiState.logs.lastIndex) {
+                    viewModel.setActiveExerciseLog(uiState.logs[safeIndex + 1].first.id)
+                }
+            },
             onSelectExerciseClick = { showExerciseSelectSheet = true },
             onActionMenuClick = { showActionMenuForLog = log },
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
@@ -1452,7 +1478,7 @@ fun FocusWorkoutContent(
                             .fillMaxWidth()
                             .padding(vertical = 4.dp)
                             .clickable {
-                                selectedIndex = idx
+                                viewModel.setActiveExerciseLog(l.id)
                                 showExerciseSelectSheet = false
                             },
                         color = if (idx == safeIndex) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f) else theme.surfaceRaised,
@@ -3946,8 +3972,31 @@ fun ActiveWorkoutContent(
     var showSupersetMenuFor by remember { mutableStateOf<WorkoutLog?>(null) }
     val exerciseFamilies by viewModel.exerciseFamilies.collectAsState()
     val codexNavigation = onViewInCodex
+    val lazyListState = rememberLazyListState()
+    var hasRestoredScroll by remember(uiState.session?.id) { mutableStateOf(false) }
+
+    LaunchedEffect(uiState.session?.id, uiState.logs.size, uiState.activeExerciseLogId) {
+        if (!hasRestoredScroll && uiState.logs.isNotEmpty()) {
+            hasRestoredScroll = true
+            val targetLogId = resolveActiveExerciseLogId(
+                logs = uiState.logs,
+                currentActiveLogId = uiState.activeExerciseLogId,
+                lastCompletedSetId = uiState.lastCompletedSetId
+            )
+            val targetIndex = if (targetLogId != null) {
+                uiState.logs.indexOfFirst { it.first.id == targetLogId }
+            } else -1
+            if (targetIndex > 0 &&
+                lazyListState.firstVisibleItemIndex == 0 &&
+                lazyListState.firstVisibleItemScrollOffset == 0
+            ) {
+                lazyListState.scrollToItem(targetIndex)
+            }
+        }
+    }
 
     LazyColumn(
+        state = lazyListState,
         modifier = Modifier.fillMaxSize().imePadding(),
         contentPadding = PaddingValues(bottom = 200.dp)
     ) {

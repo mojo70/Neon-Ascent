@@ -158,7 +158,8 @@ data class WorkoutUiState(
     val showSoftDeloadOfferSheet: Boolean = false,
     val softDeloadOffer: SoftDeloadOffer? = null,
     val pendingDeloadRoutine: WorkoutRoutine? = null,
-    val activeDeloadWindow: DeloadWindow? = null
+    val activeDeloadWindow: DeloadWindow? = null,
+    val activeExerciseLogId: String? = null
 )
 
 internal fun createEmptyWorkoutSession(sessionId: String = UUID.randomUUID().toString()): WorkoutSession =
@@ -178,8 +179,43 @@ internal fun WorkoutUiState.withEmptyWorkoutStarted(session: WorkoutSession): Wo
         workoutDurationSeconds = 0,
         isPaused = false,
         previousLogs = emptyMap(),
-        workoutPhase = RestPausePhase.NOT_ACTIVE
+        workoutPhase = RestPausePhase.NOT_ACTIVE,
+        activeExerciseLogId = null
     )
+
+internal fun resolveActiveExerciseLogId(
+    logs: List<Pair<WorkoutLog, List<SetLog>>>,
+    currentActiveLogId: String?,
+    persistedLogId: String? = null,
+    lastCompletedSetId: String? = null
+): String? {
+    if (logs.isEmpty()) return null
+    val logIds = logs.map { it.first.id }.toSet()
+    if (currentActiveLogId != null && currentActiveLogId in logIds) {
+        return currentActiveLogId
+    }
+    if (persistedLogId != null && persistedLogId in logIds) {
+        return persistedLogId
+    }
+    if (lastCompletedSetId != null) {
+        logs.find { (_, sets) -> sets.any { it.id == lastCompletedSetId } }?.let { (log, _) ->
+            return log.id
+        }
+    }
+    // Prefer the last in-progress exercise (some sets done, some still remaining)
+    logs.lastOrNull { (_, sets) ->
+        sets.any { it.isCompleted } && sets.any { !it.isCompleted }
+    }?.let { (log, _) ->
+        return log.id
+    }
+    // Otherwise land on the first exercise that still has uncompleted sets
+    logs.firstOrNull { (_, sets) ->
+        sets.any { !it.isCompleted }
+    }?.let { (log, _) ->
+        return log.id
+    }
+    return logs.first().first.id
+}
 
 internal fun resolveGoalRepsForSetTypeUpdate(
     currentType: SetType,
@@ -328,6 +364,7 @@ class WorkoutViewModel @Inject constructor(
     }
 
     init {
+        activeSessionController.ensureTimerReceiverRegistered()
         viewModelScope.launch {
             activeSessionController.state.collect { sessionState ->
                 _uiState.update { current ->
@@ -344,7 +381,8 @@ class WorkoutViewModel @Inject constructor(
                         isPaused = sessionState.isPaused,
                         workoutPhase = sessionState.workoutPhase,
                         showUncompletedSetsDialog = sessionState.showUncompletedSetsDialog,
-                        activeSessionError = sessionState.activeSessionError
+                        activeSessionError = sessionState.activeSessionError,
+                        activeExerciseLogId = sessionState.activeExerciseLogId
                     )
                 }
             }
@@ -468,9 +506,17 @@ class WorkoutViewModel @Inject constructor(
         }
     }
 
-    override fun onCleared() {
-        super.onCleared()
-        activeSessionController.unregisterTimerReceiver()
+    fun setActiveExerciseLog(logId: String?) {
+        val currentSessionId = _uiState.value.session?.id
+        activeSessionController.setActiveExerciseLogId(logId)
+        _uiState.update { it.copy(activeExerciseLogId = logId) }
+        viewModelScope.launch {
+            if (currentSessionId != null) {
+                workoutPreferencesDataStore.setActiveWorkoutLogId(currentSessionId, logId)
+            } else {
+                workoutPreferencesDataStore.clearActiveWorkoutLogId()
+            }
+        }
     }
 
     fun updateDefaultRestTime(seconds: Int) {
@@ -611,8 +657,22 @@ class WorkoutViewModel @Inject constructor(
         _uiState.update { it.copy(session = session, isLoading = true, currentUiMode = uiMode, workoutDurationSeconds = initialDuration) }
         sessionJob?.cancel()
         sessionJob = viewModelScope.launch {
+            val persistedLogId = workoutPreferencesDataStore.getActiveWorkoutLogId(session.id)
             repository.getLogsForSession(session.id).collect { logs ->
-                _uiState.update { it.copy(logs = logs, isLoading = false) }
+                val resolvedActiveLogId = resolveActiveExerciseLogId(
+                    logs = logs,
+                    currentActiveLogId = _uiState.value.activeExerciseLogId,
+                    persistedLogId = persistedLogId,
+                    lastCompletedSetId = _uiState.value.lastCompletedSetId
+                )
+                activeSessionController.setActiveExerciseLogId(resolvedActiveLogId)
+                _uiState.update {
+                    it.copy(
+                        logs = logs,
+                        isLoading = false,
+                        activeExerciseLogId = resolvedActiveLogId
+                    )
+                }
                 logs.forEach { (log, _) -> loadPreviousData(log.exerciseId) }
             }
         }
@@ -1864,10 +1924,12 @@ class WorkoutViewModel @Inject constructor(
 
         val session = createEmptyWorkoutSession()
         _uiState.update { it.withEmptyWorkoutStarted(session) }
+        activeSessionController.setActiveExerciseLogId(null)
         activeSessionController.setWorkoutPhase(RestPausePhase.NOT_ACTIVE)
 
         sessionJob?.cancel()
         sessionJob = viewModelScope.launch {
+            workoutPreferencesDataStore.clearActiveWorkoutLogId()
             repository.saveSession(session)
             startWorkoutTimer()
             repository.getLogsForSession(session.id).collect { logs ->
@@ -3161,6 +3223,7 @@ class WorkoutViewModel @Inject constructor(
         val sessionId = _uiState.value.session?.id ?: return
         viewModelScope.launch {
             repository.deleteSession(sessionId)
+            workoutPreferencesDataStore.clearActiveWorkoutLogId()
             _uiState.update { it.copy(
                 session = null,
                 logs = emptyList(),
@@ -3168,7 +3231,8 @@ class WorkoutViewModel @Inject constructor(
                 isLoading = false,
                 isPaused = false,
                 workoutDurationSeconds = 0,
-                workoutPhase = RestPausePhase.NOT_ACTIVE
+                workoutPhase = RestPausePhase.NOT_ACTIVE,
+                activeExerciseLogId = null
             ) }
             activeSessionController.resetSession()
         }
@@ -3359,6 +3423,7 @@ class WorkoutViewModel @Inject constructor(
         )
         
         // Immediate UI feedback and state consistency for sequential updates (e.g. Phase change)
+        setActiveExerciseLog(workoutLog.id)
         _uiState.update { state ->
             val newLogs = state.logs.map { (log, sets) ->
                 if (log.id == workoutLog.id) {
@@ -3482,6 +3547,7 @@ class WorkoutViewModel @Inject constructor(
         val finalizedSet = updatedSet.copy(weight = autoFillWeight, reps = autoFillReps)
         
         // Immediate UI feedback and state consistency for sequential updates (e.g. Phase change)
+        setActiveExerciseLog(finalizedSet.workoutLogId)
         _uiState.update { state ->
             val newLogs = state.logs.map { (log, sets) ->
                 if (log.id == finalizedSet.workoutLogId) {
@@ -3706,6 +3772,17 @@ class WorkoutViewModel @Inject constructor(
     }
 
     fun removeWorkoutLog(workoutLog: WorkoutLog) {
+        val currentLogs = _uiState.value.logs
+        val removedIdx = currentLogs.indexOfFirst { it.first.id == workoutLog.id }
+        if (_uiState.value.activeExerciseLogId == workoutLog.id) {
+            val remaining = currentLogs.filterNot { it.first.id == workoutLog.id }
+            val nextActiveLogId = if (remaining.isEmpty()) {
+                null
+            } else {
+                remaining[removedIdx.coerceIn(0, remaining.lastIndex)].first.id
+            }
+            setActiveExerciseLog(nextActiveLogId)
+        }
         viewModelScope.launch {
             repository.deleteWorkoutLog(workoutLog.id)
         }
@@ -4207,13 +4284,15 @@ class WorkoutViewModel @Inject constructor(
                 updateAccomplishmentsForExercise(log.exerciseId, sets, session.date)
             }
 
+            workoutPreferencesDataStore.clearActiveWorkoutLogId()
             _uiState.update { it.copy(
                 session = null, 
                 workoutDurationSeconds = 0, 
                 activeRoutine = null,
                 logs = emptyList(), // Clear logs for next session
                 previousLogs = emptyMap(),
-                workoutPhase = RestPausePhase.NOT_ACTIVE
+                workoutPhase = RestPausePhase.NOT_ACTIVE,
+                activeExerciseLogId = null
             ) }
             activeSessionController.resetSession()
             sessionJob?.cancel()

@@ -164,8 +164,8 @@ fun AppNavigation(
                              !workoutState.isReorderingExercises &&
                              !workoutState.isCreatingRoutine
 
-    LaunchedEffect(workoutState.session) {
-        if (workoutState.session != null) {
+    LaunchedEffect(workoutState.session?.id) {
+        if (workoutState.session != null && currentRoute?.contains("WorkoutLog") != true) {
             // Auto-navigate to workout if one is active on startup
             navController.navigate(Screen.WorkoutLog(null)) {
                 launchSingleTop = true

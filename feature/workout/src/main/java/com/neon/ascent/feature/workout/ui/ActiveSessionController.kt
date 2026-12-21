@@ -36,7 +36,8 @@ data class ActiveSessionState(
     val isPaused: Boolean = false,
     val workoutPhase: RestPausePhase = RestPausePhase.NOT_ACTIVE,
     val showUncompletedSetsDialog: Boolean = false,
-    val activeSessionError: String? = null
+    val activeSessionError: String? = null,
+    val activeExerciseLogId: String? = null
 )
 
 @Singleton
@@ -50,6 +51,7 @@ class ActiveSessionController @Inject constructor(
     private val scope = CoroutineScope(Dispatchers.Main)
     private var workoutDurationJob: Job? = null
     private var stretchTimerJob: Job? = null
+    private var isReceiverRegistered = false
 
     private val timerReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -71,10 +73,11 @@ class ActiveSessionController @Inject constructor(
     }
 
     init {
-        registerTimerReceiver()
+        ensureTimerReceiverRegistered()
     }
 
-    private fun registerTimerReceiver() {
+    fun ensureTimerReceiverRegistered() {
+        if (isReceiverRegistered) return
         val filter = IntentFilter().apply {
             addAction(WorkoutTimerService.ACTION_TIMER_TICK)
             addAction(WorkoutTimerService.ACTION_TIMER_FINISHED)
@@ -85,12 +88,15 @@ class ActiveSessionController @Inject constructor(
             } else {
                 context.registerReceiver(timerReceiver, filter)
             }
+            isReceiverRegistered = true
         }
     }
 
     fun unregisterTimerReceiver() {
+        if (!isReceiverRegistered) return
         runCatching {
             context.unregisterReceiver(timerReceiver)
+            isReceiverRegistered = false
         }
     }
 
@@ -200,6 +206,10 @@ class ActiveSessionController @Inject constructor(
 
     fun setActiveSessionError(error: String?) {
         _state.update { it.copy(activeSessionError = error) }
+    }
+
+    fun setActiveExerciseLogId(logId: String?) {
+        _state.update { it.copy(activeExerciseLogId = logId) }
     }
 
     fun resetSession() {
