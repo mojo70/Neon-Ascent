@@ -17,16 +17,15 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.neon.ascent.MainActivity
 import com.neon.ascent.core.data.datastore.FollowerPreferencesDataStore
-import com.neon.ascent.core.domain.alarm.AlarmDecision
-import com.neon.ascent.core.domain.alarm.AlarmEngine
 import com.neon.ascent.core.domain.alarm.AlarmReason
 import com.neon.ascent.core.domain.alarm.AlarmRule
-import com.neon.ascent.core.domain.alarm.AlarmState
 import com.neon.ascent.core.domain.alarm.NotificationPriority
 import com.neon.ascent.core.domain.glucose.GlucoseReading
+import com.neon.ascent.core.domain.glucose.GlucoseRefreshFailureReason
+import com.neon.ascent.core.domain.glucose.GlucoseRefreshResult
 import com.neon.ascent.core.domain.glucose.GlucoseRepository
-import com.neon.ascent.core.domain.glucose.Trend
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -38,14 +37,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 import javax.inject.Inject
 
 /**
  * Foreground service that keeps Dexcom Share polling alive, observes [GlucoseRepository],
- * evaluates readings via [AlarmEngine], and manages ongoing status and critical alarm notifications.
+ * evaluates readings via [FollowerNotificationCoordinator], and manages the in-place ongoing
+ * status notification ([STATUS_NOTIFICATION_ID]) and critical alarm notifications
+ * ([ALARM_NOTIFICATION_ID]).
  */
 @AndroidEntryPoint
 class FollowerService : Service() {
@@ -62,17 +60,16 @@ class FollowerService : Service() {
     @Inject
     lateinit var followerPreferencesDataStore: FollowerPreferencesDataStore
 
-    private val alarmEngine = AlarmEngine()
+    @Inject
+    lateinit var batteryOptimizationHelper: BatteryOptimizationHelper
+
+    private val coordinator = FollowerNotificationCoordinator()
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val evaluationMutex = Mutex()
 
     private var observeJob: Job? = null
     private var pollJob: Job? = null
-
-    private var currentState: AlarmState = AlarmState.Idle
-    private var currentRule: AlarmRule = AlarmRule()
     private var latestReading: GlucoseReading? = null
-    private var lastDecisionMessage: String = ""
 
     private val notificationManager: NotificationManager
         get() = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
@@ -80,16 +77,25 @@ class FollowerService : Service() {
     override fun onCreate() {
         super.onCreate()
         glucoseNotificationChannels.createChannels()
-        promoteToForeground(buildStatusNotification(reading = null, state = AlarmState.Idle, detail = ""))
+        promoteToForeground(
+            buildStatusNotification(
+                coordinator.buildStatusSpec(
+                    reading = null,
+                    lastSuccessfulPollMillis = currentLastSuccessfulPollMillis(),
+                ),
+            ),
+        )
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // Re-assert foreground state quickly in case the service was woken via startForegroundService.
+        // Re-assert foreground state in place using STATUS_NOTIFICATION_ID so startForegroundService
+        // wakes are always satisfied within the platform window without creating duplicate notifications.
         promoteToForeground(
             buildStatusNotification(
-                reading = latestReading,
-                state = currentState,
-                detail = lastDecisionMessage,
+                coordinator.buildStatusSpec(
+                    reading = latestReading,
+                    lastSuccessfulPollMillis = currentLastSuccessfulPollMillis(),
+                ),
             ),
         )
 
@@ -102,27 +108,56 @@ class FollowerService : Service() {
             ACTION_SNOOZE -> {
                 val reasonExtra = intent.getStringExtra(EXTRA_ALARM_REASON)
                 val snoozeOverrideMinutes = intent.getIntExtra(EXTRA_SNOOZE_MINUTES, -1)
-                handleSnooze(reasonExtra, snoozeOverrideMinutes)
+                val isTestAlarm = intent.getBooleanExtra(EXTRA_IS_TEST_ALARM, false)
+                handleSnooze(
+                    reasonExtra = reasonExtra,
+                    snoozeOverrideMinutes = snoozeOverrideMinutes,
+                    isTestAlarm = isTestAlarm,
+                )
+            }
+
+            ACTION_TEST_ALARM -> {
+                val reasonExtra = intent.getStringExtra(EXTRA_ALARM_REASON)
+                val reason = reasonExtra?.let { raw ->
+                    runCatching { AlarmReason.valueOf(raw) }.getOrNull()
+                } ?: AlarmReason.URGENT_LOW
+                handleTestAlarm(reason = reason)
             }
 
             ExactAlarmScheduler.ACTION_FOLLOWER_POLL -> {
+                exactAlarmScheduler.ensureScheduled()
                 ensureObserving()
                 triggerPollCycle()
             }
 
-            ACTION_START, null -> {
+            ACTION_START -> {
                 serviceScope.launch {
                     followerPreferencesDataStore.setGlucoseFollowerEnabled(true)
                 }
-                if (!exactAlarmScheduler.isScheduled()) {
-                    exactAlarmScheduler.start()
-                }
+                logBatteryOptimizationNoteIfRestricted()
+                // Always arm/refresh a live setExactAndAllowWhileIdle alarm and poll immediately.
+                exactAlarmScheduler.start()
                 ensureObserving()
                 triggerPollCycle()
+            }
+
+            null -> {
+                // System restarted the service via START_STICKY after process death / LMK.
+                // Verify persisted follower state, re-arm the exact alarm scheduler, and immediately
+                // perform one poll instead of waiting for the next scheduled alarm tick.
+                handleProcessRestart()
             }
         }
 
         return START_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        // Re-arm the exact alarm so swiping the app out of Recents cannot interrupt Doze polling.
+        if (exactAlarmScheduler.isScheduled()) {
+            exactAlarmScheduler.ensureScheduled()
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -132,6 +167,44 @@ class FollowerService : Service() {
         pollJob?.cancel()
         serviceScope.cancel()
         super.onDestroy()
+    }
+
+    private fun handleProcessRestart() {
+        serviceScope.launch {
+            val shouldRun = try {
+                followerPreferencesDataStore.glucoseFollowerEnabled.first()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Log.w(TAG, "Unable to read follower flag on restart (${e.javaClass.simpleName}); assuming active")
+                true
+            }
+
+            if (!shouldRun) {
+                Log.d(TAG, "FollowerService restarted by system while disabled; stopping cleanly")
+                exactAlarmScheduler.stop()
+                stopTransientForegroundService()
+                return@launch
+            }
+
+            Log.i(TAG, "FollowerService restarted (START_STICKY); re-arming scheduler and polling immediately")
+            logBatteryOptimizationNoteIfRestricted()
+            exactAlarmScheduler.start()
+            ensureObserving()
+            triggerPollCycle()
+        }
+    }
+
+    private fun logBatteryOptimizationNoteIfRestricted() {
+        if (::batteryOptimizationHelper.isInitialized &&
+            !batteryOptimizationHelper.isIgnoringBatteryOptimizations()
+        ) {
+            Log.w(
+                TAG,
+                "Battery optimization is still enabled for Neon Ascent; Doze or OEM standby may delay " +
+                    "background glucose polls until the user grants exemption",
+            )
+        }
     }
 
     private fun ensureObserving() {
@@ -146,7 +219,6 @@ class FollowerService : Service() {
             }.collect { (reading, rule) ->
                 evaluationMutex.withLock {
                     latestReading = reading
-                    currentRule = rule
                     evaluateAndActLocked(reading = reading, rule = rule)
                 }
             }
@@ -157,24 +229,62 @@ class FollowerService : Service() {
         if (pollJob?.isActive == true) return
 
         pollJob = serviceScope.launch {
-            val refreshResult = glucoseRepository.refresh()
-            refreshResult.onFailure { error ->
-                Log.w(TAG, "Glucose refresh failed; evaluating staleness/current state", error)
+            val refreshResult = try {
+                glucoseRepository.refresh()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Log.w(TAG, "Unexpected error during glucose refresh (${e.javaClass.simpleName})")
+                GlucoseRefreshResult.RequestFailed(
+                    reason = GlucoseRefreshFailureReason.UNKNOWN,
+                    message = "Unexpected error during glucose refresh",
+                )
             }
 
-            evaluationMutex.withLock {
-                // Re-read the latest persisted rule/reading so NO_DATA timeouts and snooze expiries
-                // fire promptly even if refresh() produced no new reading.
-                val rule = followerPreferencesDataStore.alarmRule.first()
-                val reading = glucoseRepository.observeLatest().first()
-                currentRule = rule
-                latestReading = reading
-                evaluateAndActLocked(reading = reading, rule = rule)
+            when (refreshResult) {
+                is GlucoseRefreshResult.NewData -> {
+                    Log.d(TAG, "Glucose poll succeeded with ${refreshResult.newReadingCount} new reading(s)")
+                }
+
+                is GlucoseRefreshResult.NoNewData -> {
+                    Log.d(TAG, "Glucose poll succeeded with no new readings")
+                }
+
+                is GlucoseRefreshResult.RequestFailed -> {
+                    // Never log raw exception stack traces that could expose URL query params or tokens.
+                    Log.w(
+                        TAG,
+                        "Glucose poll request failed (reason=${refreshResult.reason}): ${refreshResult.message}",
+                    )
+                }
+            }
+
+            try {
+                evaluationMutex.withLock {
+                    // Re-read the latest persisted rule/reading so NO_DATA timeouts and snooze expiries
+                    // fire promptly even if refresh() produced no new reading or failed.
+                    val rule = followerPreferencesDataStore.alarmRule.first()
+                    val reading = glucoseRepository.observeLatest().first()
+                    latestReading = reading
+                    evaluateAndActLocked(
+                        reading = reading,
+                        rule = rule,
+                        pollResult = refreshResult,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Log.w(TAG, "Failed to evaluate glucose state after poll (${e.javaClass.simpleName})")
             }
         }
     }
 
-    private fun handleSnooze(reasonExtra: String?, snoozeOverrideMinutes: Int) {
+    private fun handleSnooze(
+        reasonExtra: String?,
+        snoozeOverrideMinutes: Int,
+        isTestAlarm: Boolean,
+    ) {
         serviceScope.launch {
             val snoozeMinutes = if (snoozeOverrideMinutes > 0) {
                 snoozeOverrideMinutes
@@ -182,26 +292,66 @@ class FollowerService : Service() {
                 followerPreferencesDataStore.snoozeMinutes.first()
             }
 
+            val parsedReason = reasonExtra?.let { raw ->
+                runCatching { AlarmReason.valueOf(raw) }.getOrNull()
+            }
+
+            val isFollowerActive = observeJob?.isActive == true ||
+                followerPreferencesDataStore.glucoseFollowerEnabled.first()
+
             evaluationMutex.withLock {
-                val activeReason = (currentState as? AlarmState.Active)?.reason
-                    ?: reasonExtra?.let { raw ->
-                        runCatching { AlarmReason.valueOf(raw) }.getOrNull()
-                    }
-                    ?: return@withLock
-
-                val until = System.currentTimeMillis() + snoozeMinutes * MILLIS_PER_MINUTE
-                currentState = AlarmState.Snoozed(until = until, previousReason = activeReason)
-                lastDecisionMessage = ""
-
-                notificationManager.cancel(ALARM_NOTIFICATION_ID)
-                postNotificationSafely(
-                    id = STATUS_NOTIFICATION_ID,
-                    notification = buildStatusNotification(
-                        reading = latestReading,
-                        state = currentState,
-                        detail = "",
-                    ),
+                val plan = coordinator.snooze(
+                    reasonOverride = parsedReason,
+                    snoozeMinutes = snoozeMinutes,
+                    now = System.currentTimeMillis(),
+                    isTestAlarm = isTestAlarm,
+                    reading = latestReading,
+                    lastSuccessfulPollMillis = currentLastSuccessfulPollMillis(),
                 )
+
+                // Always cancel ONLY the alarm notification; never cancel STATUS_NOTIFICATION_ID here.
+                notificationManager.cancel(ALARM_NOTIFICATION_ID)
+
+                if (isFollowerActive) {
+                    postNotificationSafely(
+                        id = plan.statusUpdate.notificationId,
+                        notification = buildStatusNotification(plan.statusUpdate),
+                    )
+                }
+            }
+
+            if (!isFollowerActive) {
+                stopTransientForegroundService()
+            }
+        }
+    }
+
+    private fun handleTestAlarm(reason: AlarmReason) {
+        serviceScope.launch {
+            glucoseNotificationChannels.createChannels()
+            if (!glucoseNotificationChannels.isAlarmChannelImportanceSufficient()) {
+                Log.w(
+                    TAG,
+                    "Triggering test alarm, but '${GlucoseNotificationChannels.CHANNEL_GLUCOSE_ALARM}' " +
+                        "importance is below IMPORTANCE_HIGH",
+                )
+            }
+
+            val isFollowerActive = observeJob?.isActive == true ||
+                followerPreferencesDataStore.glucoseFollowerEnabled.first()
+
+            evaluationMutex.withLock {
+                val testSpec = coordinator.createTestAlarmSpec(reason = reason)
+                postNotificationSafely(
+                    id = testSpec.notificationId,
+                    notification = buildAlarmNotification(testSpec),
+                )
+            }
+
+            // If background following isn't enabled, remove the temporary foreground service
+            // while leaving ALARM_NOTIFICATION_ID visible so the user can inspect and dismiss it.
+            if (!isFollowerActive) {
+                stopTransientForegroundService()
             }
         }
     }
@@ -218,49 +368,68 @@ class FollowerService : Service() {
             } catch (e: Throwable) {
                 Log.w(TAG, "Failed to persist glucose_follower_enabled=false on stop", e)
             } finally {
-                withContext(Dispatchers.Main) {
-                    ServiceCompat.stopForeground(this@FollowerService, ServiceCompat.STOP_FOREGROUND_REMOVE)
-                    stopSelf()
-                }
+                stopTransientForegroundService()
             }
         }
     }
 
-    private fun evaluateAndActLocked(reading: GlucoseReading?, rule: AlarmRule) {
-        val now = System.currentTimeMillis()
-        val decision = alarmEngine.evaluate(
-            latest = reading,
+    private suspend fun stopTransientForegroundService() {
+        withContext(Dispatchers.Main) {
+            ServiceCompat.stopForeground(
+                this@FollowerService,
+                ServiceCompat.STOP_FOREGROUND_REMOVE,
+            )
+            stopSelf()
+        }
+    }
+
+    private fun evaluateAndActLocked(
+        reading: GlucoseReading?,
+        rule: AlarmRule,
+        pollResult: GlucoseRefreshResult? = coordinator.lastPollResult,
+    ) {
+        val plan = coordinator.evaluate(
+            reading = reading,
             rule = rule,
-            currentState = currentState,
-            now = now,
+            now = System.currentTimeMillis(),
+            lastSuccessfulPollMillis = currentLastSuccessfulPollMillis(),
+            pollResult = pollResult,
         )
-        currentState = decision.state
-        lastDecisionMessage = decision.message
+        applyNotificationPlan(plan)
+    }
 
-        // Always keep the ongoing status notification in sync with the latest reading and state.
+    private fun applyNotificationPlan(plan: FollowerNotificationPlan) {
+        // Always update the ongoing status notification in place using STATUS_NOTIFICATION_ID.
         postNotificationSafely(
-            id = STATUS_NOTIFICATION_ID,
-            notification = buildStatusNotification(
-                reading = reading,
-                state = decision.state,
-                detail = decision.message,
-            ),
+            id = plan.statusUpdate.notificationId,
+            notification = buildStatusNotification(plan.statusUpdate),
         )
 
-        when {
-            decision.shouldNotify -> {
+        when (val alarmAction = plan.alarmAction) {
+            is AlarmNotificationAction.Post -> {
+                if (!glucoseNotificationChannels.isAlarmChannelImportanceSufficient()) {
+                    Log.w(
+                        TAG,
+                        "Posting alarm on '${GlucoseNotificationChannels.CHANNEL_GLUCOSE_ALARM}', " +
+                            "but channel importance is below IMPORTANCE_HIGH",
+                    )
+                }
                 postNotificationSafely(
-                    id = ALARM_NOTIFICATION_ID,
-                    notification = buildAlarmNotification(decision, reading),
+                    id = alarmAction.spec.notificationId,
+                    notification = buildAlarmNotification(alarmAction.spec),
                 )
             }
 
-            decision.state is AlarmState.Idle || decision.state is AlarmState.Snoozed -> {
+            AlarmNotificationAction.Cancel -> {
+                // Condition cleared or snoozed: cancel ONLY the alarm notification,
+                // leaving the ongoing status notification active.
                 notificationManager.cancel(ALARM_NOTIFICATION_ID)
             }
 
-            // Same Active reason (debounced): do not re-post the alarm notification;
-            // the ongoing status notification above has already been updated.
+            AlarmNotificationAction.NoChange -> {
+                // Same Active reason (debounced): do not re-post the alarm notification;
+                // the ongoing status notification above has already been updated in place.
+            }
         }
     }
 
@@ -273,94 +442,70 @@ class FollowerService : Service() {
         )
     }
 
-    private fun buildStatusNotification(
-        reading: GlucoseReading?,
-        state: AlarmState,
-        detail: String,
-    ): Notification {
-        val title = if (reading != null) {
-            formatReadingTitle(reading)
-        } else {
-            "Glucose Follower"
-        }
-
-        val contentText = when (state) {
-            is AlarmState.Active -> detail.ifBlank { "Alarm active: ${state.reason.name}" }
-            is AlarmState.Snoozed -> "Alarm snoozed until ${formatClockTime(state.until)}"
-            is AlarmState.Idle -> if (reading != null) {
-                "Updated ${formatClockTime(reading.timestamp)}"
-            } else {
-                "Waiting for glucose reading..."
-            }
-        }
-
-        return NotificationCompat.Builder(this, GlucoseNotificationChannels.CHANNEL_GLUCOSE_STATUS)
+    private fun buildStatusNotification(spec: StatusNotificationSpec): Notification {
+        val builder = NotificationCompat.Builder(this, spec.channelId)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
-            .setContentTitle(title)
-            .setContentText(contentText)
+            .setContentTitle(spec.title)
+            .setContentText(spec.contentText)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(buildOpenAppPendingIntent())
-            .build()
+
+        spec.readingTimestampMillis?.let { ts ->
+            builder.setWhen(ts).setShowWhen(true)
+        }
+
+        return builder.build()
     }
 
-    private fun buildAlarmNotification(
-        decision: AlarmDecision,
-        reading: GlucoseReading?,
-    ): Notification {
-        val activeState = decision.state as? AlarmState.Active
-        val title = when (activeState?.reason) {
-            AlarmReason.URGENT_LOW -> "URGENT LOW GLUCOSE"
-            AlarmReason.LOW -> "Low Glucose Alarm"
-            AlarmReason.HIGH -> "High Glucose Alarm"
-            AlarmReason.NO_DATA -> "No Glucose Data"
-            AlarmReason.RAPID_RISE -> "Rapid Glucose Rise"
-            AlarmReason.RAPID_FALL -> "Rapid Glucose Fall"
-            null -> "Glucose Alarm"
-        }
-
-        val body = buildString {
-            append(decision.message.ifBlank { title })
-            if (reading != null && reading.trend != Trend.None && activeState?.reason != AlarmReason.NO_DATA) {
-                append(" ")
-                append(reading.trend.arrow)
-            }
-        }
-
-        val priority = when (decision.notificationPriority) {
+    private fun buildAlarmNotification(spec: AlarmNotificationSpec): Notification {
+        val priority = when (spec.priority) {
             NotificationPriority.MAX -> NotificationCompat.PRIORITY_MAX
             NotificationPriority.HIGH -> NotificationCompat.PRIORITY_HIGH
-            NotificationPriority.NORMAL -> NotificationCompat.PRIORITY_DEFAULT
+            NotificationPriority.NORMAL -> NotificationCompat.PRIORITY_HIGH
         }
 
         val openAppIntent = buildOpenAppPendingIntent()
-        val builder = NotificationCompat.Builder(this, GlucoseNotificationChannels.CHANNEL_GLUCOSE_ALARM)
+        val builder = NotificationCompat.Builder(this, spec.channelId)
             .setSmallIcon(android.R.drawable.ic_dialog_alert)
-            .setContentTitle(title)
-            .setContentText(body)
+            .setContentTitle(spec.title)
+            .setContentText(spec.body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(spec.body))
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setPriority(priority)
-            .setAutoCancel(false)
+            .setOnlyAlertOnce(false)
+            .setAutoCancel(spec.isTestAlarm)
             .setContentIntent(openAppIntent)
 
-        if (activeState != null) {
+        spec.snoozeReason?.let { reason ->
+            val actionLabel = if (spec.isTestAlarm) "Dismiss" else "Snooze"
             builder.addAction(
                 android.R.drawable.ic_lock_idle_alarm,
-                "Snooze",
-                buildSnoozePendingIntent(activeState.reason),
+                actionLabel,
+                buildSnoozePendingIntent(reason = reason, isTestAlarm = spec.isTestAlarm),
             )
         }
 
-        if (decision.notificationPriority == NotificationPriority.MAX) {
+        if (spec.useFullScreenIntent) {
             val canUseFullScreen = Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE ||
                 notificationManager.canUseFullScreenIntent()
             if (canUseFullScreen) {
-                builder.setFullScreenIntent(openAppIntent, true)
+                builder.setFullScreenIntent(
+                    buildFullScreenAlarmPendingIntent(spec),
+                    true,
+                )
+            } else {
+                Log.w(
+                    TAG,
+                    "Full-screen intent permission not granted on API ${Build.VERSION.SDK_INT}; " +
+                        "posting high-priority URGENT_LOW notification without full-screen launch",
+                )
             }
         }
 
@@ -379,14 +524,35 @@ class FollowerService : Service() {
         )
     }
 
-    private fun buildSnoozePendingIntent(reason: AlarmReason): PendingIntent {
+    private fun buildFullScreenAlarmPendingIntent(spec: AlarmNotificationSpec): PendingIntent {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(EXTRA_FROM_URGENT_ALARM, true)
+            putExtra(EXTRA_IS_TEST_ALARM, spec.isTestAlarm)
+            spec.snoozeReason?.let { putExtra(EXTRA_ALARM_REASON, it.name) }
+        }
+        return PendingIntent.getActivity(
+            this,
+            REQUEST_CODE_FULL_SCREEN_ALARM,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
+    private fun buildSnoozePendingIntent(
+        reason: AlarmReason,
+        isTestAlarm: Boolean,
+    ): PendingIntent {
         val intent = Intent(this, FollowerService::class.java).apply {
             action = ACTION_SNOOZE
             putExtra(EXTRA_ALARM_REASON, reason.name)
+            putExtra(EXTRA_IS_TEST_ALARM, isTestAlarm)
         }
-        return PendingIntent.getService(
+        return PendingIntent.getForegroundService(
             this,
-            REQUEST_CODE_SNOOZE,
+            if (isTestAlarm) REQUEST_CODE_SNOOZE_TEST else REQUEST_CODE_SNOOZE,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -407,34 +573,33 @@ class FollowerService : Service() {
         }
     }
 
-    private fun formatReadingTitle(reading: GlucoseReading): String =
-        if (reading.trend != Trend.None) {
-            "${reading.value} mg/dL ${reading.trend.arrow}"
+    private fun currentLastSuccessfulPollMillis(): Long? =
+        if (::glucoseRepository.isInitialized) {
+            glucoseRepository.lastSuccessfulPoll.value
         } else {
-            "${reading.value} mg/dL"
+            null
         }
-
-    private fun formatClockTime(epochMillis: Long): String =
-        TIME_FORMATTER.format(Instant.ofEpochMilli(epochMillis).atZone(ZoneId.systemDefault()))
 
     companion object {
         private const val TAG = "FollowerService"
-        private const val MILLIS_PER_MINUTE = 60_000L
 
         const val STATUS_NOTIFICATION_ID = 42_001
         const val ALARM_NOTIFICATION_ID = 42_002
 
         private const val REQUEST_CODE_OPEN_APP = 42_100
         private const val REQUEST_CODE_SNOOZE = 42_101
+        private const val REQUEST_CODE_FULL_SCREEN_ALARM = 42_102
+        private const val REQUEST_CODE_SNOOZE_TEST = 42_103
 
         const val ACTION_START = "com.neon.ascent.follower.ACTION_START"
         const val ACTION_STOP = "com.neon.ascent.follower.ACTION_STOP"
         const val ACTION_SNOOZE = "com.neon.ascent.follower.ACTION_SNOOZE"
+        const val ACTION_TEST_ALARM = "com.neon.ascent.follower.ACTION_TEST_ALARM"
 
         const val EXTRA_ALARM_REASON = "extra_alarm_reason"
         const val EXTRA_SNOOZE_MINUTES = "extra_snooze_minutes"
-
-        private val TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("h:mm a")
+        const val EXTRA_IS_TEST_ALARM = "extra_is_test_alarm"
+        const val EXTRA_FROM_URGENT_ALARM = "extra_from_urgent_alarm"
 
         /** Starts [FollowerService] as a foreground service. */
         fun start(context: Context) {
@@ -470,6 +635,27 @@ class FollowerService : Service() {
                 context.startService(intent)
             } catch (e: IllegalStateException) {
                 Log.w(TAG, "Unable to dispatch snooze intent to FollowerService", e)
+            }
+        }
+
+        /**
+         * Forces a high-priority test alarm notification through [FollowerService] on the
+         * `glucose_alarm` channel, even without live glucose data or active polling.
+         */
+        fun triggerTestAlarm(
+            context: Context,
+            reason: AlarmReason = AlarmReason.URGENT_LOW,
+        ) {
+            val intent = Intent(context, FollowerService::class.java).apply {
+                action = ACTION_TEST_ALARM
+                putExtra(EXTRA_ALARM_REASON, reason.name)
+            }
+            try {
+                ContextCompat.startForegroundService(context, intent)
+            } catch (e: IllegalStateException) {
+                Log.w(TAG, "Unable to dispatch test alarm intent to FollowerService", e)
+            } catch (e: SecurityException) {
+                Log.w(TAG, "Missing permission to dispatch test alarm intent to FollowerService", e)
             }
         }
     }

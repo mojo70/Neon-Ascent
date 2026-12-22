@@ -14,6 +14,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.SensorsOff
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -22,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
@@ -36,10 +42,11 @@ import com.neon.ascent.core.common.NeonThemeData
 import com.neon.ascent.core.domain.alarm.AlarmRule
 import com.neon.ascent.core.domain.glucose.GlucoseReading
 import com.neon.ascent.core.domain.glucose.Trend
+import com.neon.ascent.feature.glucose.ui.GlucoseReliabilityStatus
 
 /**
  * Displays the current glucose reading with trend arrow, relative age, and threshold color coding.
- * Renders a clear "No data" state when [reading] is `null`.
+ * Visually distinguishes "No data from sensor" vs "Cannot reach Share" vs "Credentials required".
  */
 @Composable
 fun ReadingCard(
@@ -47,6 +54,7 @@ fun ReadingCard(
     modifier: Modifier = Modifier,
     rule: AlarmRule = AlarmRule(),
     nowMillis: Long = System.currentTimeMillis(),
+    reliabilityStatus: GlucoseReliabilityStatus = GlucoseReliabilityStatus.HEALTHY,
 ) {
     val theme = LocalNeonTheme.current
     val zone = if (reading == null) {
@@ -55,19 +63,49 @@ fun ReadingCard(
         classifyGlucoseZone(reading.value, rule)
     }
     val statusColor = glucoseZoneColor(zone, theme)
-    val badgeLabel = statusLabelFor(reading, rule)
-    val borderColor = if (zone == GlucoseZone.NO_DATA) {
-        theme.hairline
-    } else {
-        statusColor.copy(alpha = 0.45f)
+
+    val badgeLabel = when {
+        reading == null && reliabilityStatus == GlucoseReliabilityStatus.SHARE_UNREACHABLE -> "SHARE OFFLINE"
+        reading == null && reliabilityStatus == GlucoseReliabilityStatus.CREDENTIALS_REQUIRED -> "SETUP NEEDED"
+        reading == null && reliabilityStatus == GlucoseReliabilityStatus.NO_SENSOR_DATA -> "NO SENSOR DATA"
+        else -> statusLabelFor(reading, rule)
+    }
+
+    val badgeColor = when {
+        reading == null && reliabilityStatus == GlucoseReliabilityStatus.SHARE_UNREACHABLE ->
+            glucoseZoneColor(GlucoseZone.OUT_OF_RANGE, theme)
+        reading == null && reliabilityStatus == GlucoseReliabilityStatus.CREDENTIALS_REQUIRED ->
+            glucoseZoneColor(GlucoseZone.NEAR_THRESHOLD, theme)
+        reading == null && reliabilityStatus == GlucoseReliabilityStatus.NO_SENSOR_DATA ->
+            glucoseZoneColor(GlucoseZone.NEAR_THRESHOLD, theme)
+        else -> statusColor
+    }
+
+    val borderColor = when {
+        reliabilityStatus == GlucoseReliabilityStatus.SHARE_UNREACHABLE ->
+            glucoseZoneColor(GlucoseZone.OUT_OF_RANGE, theme).copy(alpha = 0.55f)
+        zone == GlucoseZone.NO_DATA && reliabilityStatus == GlucoseReliabilityStatus.NO_SENSOR_DATA ->
+            glucoseZoneColor(GlucoseZone.NEAR_THRESHOLD, theme).copy(alpha = 0.45f)
+        zone == GlucoseZone.NO_DATA -> theme.hairline
+        else -> statusColor.copy(alpha = 0.45f)
     }
 
     val accessibilitySummary = if (reading == null) {
-        "Glucose reading: No data"
+        when (reliabilityStatus) {
+            GlucoseReliabilityStatus.SHARE_UNREACHABLE -> "Glucose reading unavailable: Cannot reach Dexcom Share"
+            GlucoseReliabilityStatus.CREDENTIALS_REQUIRED -> "Glucose reading unavailable: Credentials required"
+            GlucoseReliabilityStatus.NO_SENSOR_DATA -> "Glucose reading unavailable: No data from sensor"
+            GlucoseReliabilityStatus.HEALTHY -> "Glucose reading: No data"
+        }
     } else {
         val age = formatReadingAge(reading.timestamp, nowMillis)
         val trendText = trendAccessibilityDescription(reading.trend)
-        "Glucose reading ${reading.value} milligrams per deciliter, $trendText, $badgeLabel, updated $age"
+        val reliabilityNote = when (reliabilityStatus) {
+            GlucoseReliabilityStatus.SHARE_UNREACHABLE -> ", cannot reach Share"
+            GlucoseReliabilityStatus.NO_SENSOR_DATA -> ", no recent data from sensor"
+            else -> ""
+        }
+        "Glucose reading ${reading.value} milligrams per deciliter, $trendText, $badgeLabel, updated $age$reliabilityNote"
     }
 
     Surface(
@@ -99,7 +137,7 @@ fun ReadingCard(
 
                 StatusBadge(
                     text = badgeLabel,
-                    color = statusColor,
+                    color = badgeColor,
                     surfaceColor = theme.surfaceRaised,
                 )
             }
@@ -107,8 +145,9 @@ fun ReadingCard(
             Spacer(modifier = Modifier.height(14.dp))
 
             if (reading == null) {
-                NoDataContent(
-                    inkMuted = theme.inkMuted,
+                EmptyReadingContent(
+                    reliabilityStatus = reliabilityStatus,
+                    theme = theme,
                 )
             } else {
                 val ageText = formatReadingAge(reading.timestamp, nowMillis)
@@ -168,12 +207,22 @@ fun ReadingCard(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        val dotColor = if (stale) {
-                            glucoseZoneColor(GlucoseZone.NEAR_THRESHOLD, theme)
-                        } else {
-                            statusColor
-                        }
+                    val isShareOffline = reliabilityStatus == GlucoseReliabilityStatus.SHARE_UNREACHABLE
+                    val dotColor = when {
+                        isShareOffline -> glucoseZoneColor(GlucoseZone.OUT_OF_RANGE, theme)
+                        stale -> glucoseZoneColor(GlucoseZone.NEAR_THRESHOLD, theme)
+                        else -> statusColor
+                    }
+                    val footerLabel = when {
+                        isShareOffline -> "$ageText · CANNOT REACH SHARE"
+                        stale -> "$ageText · NO DATA FROM SENSOR"
+                        else -> ageText
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f),
+                    ) {
                         Box(
                             modifier = Modifier
                                 .size(7.dp)
@@ -182,13 +231,15 @@ fun ReadingCard(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (stale) "$ageText · STALE" else ageText,
-                            color = if (stale) dotColor else theme.inkMuted,
+                            text = footerLabel,
+                            color = if (isShareOffline || stale) dotColor else theme.inkMuted,
                             fontSize = 12.sp,
-                            fontWeight = if (stale) FontWeight.SemiBold else FontWeight.Normal,
+                            fontWeight = if (isShareOffline || stale) FontWeight.SemiBold else FontWeight.Normal,
                             fontFamily = FontFamily.Monospace,
                         )
                     }
+
+                    Spacer(modifier = Modifier.width(8.dp))
 
                     Text(
                         text = "TARGET ${rule.lowThreshold}–${rule.highThreshold}",
@@ -203,31 +254,66 @@ fun ReadingCard(
 }
 
 @Composable
-private fun NoDataContent(
-    inkMuted: Color,
+private fun EmptyReadingContent(
+    reliabilityStatus: GlucoseReliabilityStatus,
+    theme: NeonThemeData,
 ) {
+    val icon: ImageVector
+    val accent: Color
+    val headline: String
+    val subtitle: String
+
+    when (reliabilityStatus) {
+        GlucoseReliabilityStatus.SHARE_UNREACHABLE -> {
+            icon = Icons.Default.CloudOff
+            accent = glucoseZoneColor(GlucoseZone.OUT_OF_RANGE, theme)
+            headline = "Cannot reach Share"
+            subtitle = "Network or Dexcom Share error — check connection or retry sync"
+        }
+
+        GlucoseReliabilityStatus.CREDENTIALS_REQUIRED -> {
+            icon = Icons.Default.Key
+            accent = glucoseZoneColor(GlucoseZone.NEAR_THRESHOLD, theme)
+            headline = "Credentials required"
+            subtitle = "Add your Dexcom Share login to start receiving readings"
+        }
+
+        GlucoseReliabilityStatus.NO_SENSOR_DATA -> {
+            icon = Icons.Default.SensorsOff
+            accent = glucoseZoneColor(GlucoseZone.NEAR_THRESHOLD, theme)
+            headline = "No data from sensor"
+            subtitle = "Dexcom Share connected — waiting for transmitter reading"
+        }
+
+        GlucoseReliabilityStatus.HEALTHY -> {
+            icon = Icons.Default.SensorsOff
+            accent = theme.inkMuted
+            headline = "No data"
+            subtitle = "Waiting for Dexcom Share reading"
+        }
+    }
+
     Column(modifier = Modifier.fillMaxWidth()) {
-        Row(verticalAlignment = Alignment.Bottom) {
-            Text(
-                text = "No data",
-                color = inkMuted,
-                fontSize = 32.sp,
-                fontWeight = FontWeight.Bold,
-                fontFamily = FontFamily.Monospace,
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(26.dp),
             )
             Spacer(modifier = Modifier.width(10.dp))
             Text(
-                text = "-- mg/dL",
-                color = inkMuted.copy(alpha = 0.75f),
-                fontSize = 14.sp,
+                text = headline,
+                color = accent,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Monospace,
-                modifier = Modifier.padding(bottom = 4.dp),
             )
         }
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(8.dp))
         Text(
-            text = "Waiting for Dexcom Share reading",
-            color = inkMuted.copy(alpha = 0.85f),
+            text = subtitle,
+            color = theme.inkMuted,
             fontSize = 12.sp,
             fontFamily = FontFamily.Monospace,
         )
@@ -274,46 +360,43 @@ private fun ReadingCardInRangePreview() {
     }
 }
 
-@Preview(name = "ReadingCard — Near Threshold (Cyber)")
+@Preview(name = "ReadingCard — No Data From Sensor (Cyber)")
 @Composable
-private fun ReadingCardNearThresholdPreview() {
-    val now = 1_700_000_000_000L
-    CompositionLocalProvider(LocalNeonTheme provides NeonThemeData.cyber()) {
-        ReadingCard(
-            reading = GlucoseReading(
-                value = 78,
-                timestamp = now - 4 * 60_000L,
-                trend = Trend.FortyFiveDown,
-            ),
-            nowMillis = now,
-            modifier = Modifier.padding(12.dp),
-        )
-    }
-}
-
-@Preview(name = "ReadingCard — Out of Range (Cyber)")
-@Composable
-private fun ReadingCardOutOfRangePreview() {
-    val now = 1_700_000_000_000L
-    CompositionLocalProvider(LocalNeonTheme provides NeonThemeData.cyber()) {
-        ReadingCard(
-            reading = GlucoseReading(
-                value = 52,
-                timestamp = now - 60_000L,
-                trend = Trend.DoubleDown,
-            ),
-            nowMillis = now,
-            modifier = Modifier.padding(12.dp),
-        )
-    }
-}
-
-@Preview(name = "ReadingCard — No Data (Cyber)")
-@Composable
-private fun ReadingCardNoDataPreview() {
+private fun ReadingCardNoSensorDataPreview() {
     CompositionLocalProvider(LocalNeonTheme provides NeonThemeData.cyber()) {
         ReadingCard(
             reading = null,
+            reliabilityStatus = GlucoseReliabilityStatus.NO_SENSOR_DATA,
+            modifier = Modifier.padding(12.dp),
+        )
+    }
+}
+
+@Preview(name = "ReadingCard — Cannot Reach Share (Cyber)")
+@Composable
+private fun ReadingCardCannotReachSharePreview() {
+    CompositionLocalProvider(LocalNeonTheme provides NeonThemeData.cyber()) {
+        ReadingCard(
+            reading = null,
+            reliabilityStatus = GlucoseReliabilityStatus.SHARE_UNREACHABLE,
+            modifier = Modifier.padding(12.dp),
+        )
+    }
+}
+
+@Preview(name = "ReadingCard — Cached Reading While Share Offline (Cyber)")
+@Composable
+private fun ReadingCardStaleShareOfflinePreview() {
+    val now = 1_700_000_000_000L
+    CompositionLocalProvider(LocalNeonTheme provides NeonThemeData.cyber()) {
+        ReadingCard(
+            reading = GlucoseReading(
+                value = 118,
+                timestamp = now - 18 * 60_000L,
+                trend = Trend.Flat,
+            ),
+            nowMillis = now,
+            reliabilityStatus = GlucoseReliabilityStatus.SHARE_UNREACHABLE,
             modifier = Modifier.padding(12.dp),
         )
     }

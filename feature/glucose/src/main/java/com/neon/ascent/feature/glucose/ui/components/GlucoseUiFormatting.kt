@@ -130,6 +130,28 @@ internal fun formatLastUpdatedTimestamp(
 }
 
 /**
+ * Formats the last successful poll time as a glanceable relative string:
+ * - Healthy poll: `"Updated just now"` or `"Updated 2 min ago"`
+ * - Degraded / Share unreachable: `"Last success 18 min ago"` or `"No successful poll yet"`
+ */
+internal fun formatLastSuccessfulPoll(
+    lastSuccessfulPollMillis: Long?,
+    fallbackUpdatedMillis: Long?,
+    nowMillis: Long,
+    isShareUnreachable: Boolean,
+): String {
+    if (isShareUnreachable) {
+        if (lastSuccessfulPollMillis == null) return "No successful poll yet"
+        val age = formatReadingAge(lastSuccessfulPollMillis, nowMillis)
+        return if (age == "Just now") "Last success just now" else "Last success $age"
+    }
+
+    val effectiveMillis = lastSuccessfulPollMillis ?: fallbackUpdatedMillis ?: return "Not synced yet"
+    val age = formatReadingAge(effectiveMillis, nowMillis)
+    return if (age == "Just now") "Updated just now" else "Updated $age"
+}
+
+/**
  * Maps a [GlucoseZone] to a mode-aware, high-contrast color across CYBER, STEVE, and PILOT themes.
  */
 internal fun glucoseZoneColor(

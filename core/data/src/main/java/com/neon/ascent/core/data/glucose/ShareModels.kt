@@ -13,7 +13,7 @@ data class ShareAuthRequest(
     @SerialName("applicationId") val applicationId: String = ShareConstants.APPLICATION_ID
 ) {
     override fun toString(): String =
-        "ShareAuthRequest(accountName=$accountName, password=***, applicationId=$applicationId)"
+        "ShareAuthRequest(accountName=***, password=***, applicationId=$applicationId)"
 }
 
 /**
@@ -26,7 +26,7 @@ data class ShareLoginByIdRequest(
     @SerialName("applicationId") val applicationId: String = ShareConstants.APPLICATION_ID
 ) {
     override fun toString(): String =
-        "ShareLoginByIdRequest(accountId=$accountId, password=***, applicationId=$applicationId)"
+        "ShareLoginByIdRequest(accountId=***, password=***, applicationId=$applicationId)"
 }
 
 /**

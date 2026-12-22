@@ -42,6 +42,10 @@ class FollowerController @Inject constructor(
         FollowerService.snooze(context = context, minutes = clampedMinutes, reason = reason)
     }
 
+    override suspend fun triggerTestAlarm(reason: AlarmReason) {
+        FollowerService.triggerTestAlarm(context = context, reason = reason)
+    }
+
     /**
      * Enables persistent glucose monitoring:
      * 1. Persists `glucose_follower_enabled = true` in DataStore.
@@ -70,10 +74,19 @@ class FollowerController @Inject constructor(
      */
     suspend fun restoreIfEnabled() {
         if (!followerPreferencesDataStore.glucoseFollowerEnabled.first()) return
-        if (!exactAlarmScheduler.isScheduled()) {
-            exactAlarmScheduler.start()
-        }
+        exactAlarmScheduler.start()
         startServiceSafely()
+    }
+
+    /**
+     * Re-checks battery optimization exemption when the user returns to a foreground Activity
+     * while glucose monitoring is enabled, prompting again if needed after the cooldown window.
+     */
+    suspend fun recheckBatteryOptimizationIfEnabled(
+        launchContext: Context,
+    ): BatteryOptimizationRecheckResult? {
+        if (!followerPreferencesDataStore.glucoseFollowerEnabled.first()) return null
+        return batteryOptimizationHelper.recheckAndPromptIfNeeded(launchContext = launchContext)
     }
 
     private fun startServiceSafely() {

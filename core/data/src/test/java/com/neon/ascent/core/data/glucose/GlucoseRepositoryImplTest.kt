@@ -1,5 +1,7 @@
 package com.neon.ascent.core.data.glucose
 
+import com.neon.ascent.core.domain.glucose.GlucoseRefreshFailureReason
+import com.neon.ascent.core.domain.glucose.GlucoseRefreshResult
 import com.neon.ascent.core.domain.glucose.Trend
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -16,6 +18,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
+import java.net.SocketTimeoutException
 
 class GlucoseRepositoryImplTest {
 
@@ -88,7 +92,10 @@ class GlucoseRepositoryImplTest {
         }
     }
 
-    private fun shareClient(handler: (okhttp3.Request) -> Pair<Int, String>): ShareApiClient {
+    private fun shareClient(
+        retryBackoffMillis: List<Long> = listOf(10L, 20L),
+        handler: (okhttp3.Request) -> Pair<Int, String>
+    ): ShareApiClient {
         val interceptor = Interceptor { chain ->
             val request = chain.request()
             val (code, body) = handler(request)
@@ -102,12 +109,14 @@ class GlucoseRepositoryImplTest {
         }
         return ShareApiClient(
             httpClient = OkHttpClient.Builder().addInterceptor(interceptor).build(),
-            baseUrl = ShareConstants.US_BASE_URL
+            baseUrl = ShareConstants.US_BASE_URL,
+            retryBackoffMillis = retryBackoffMillis,
+            delayMillis = {}
         )
     }
 
     @Test
-    fun refresh_establishesSession_persistsReadings_andServesHistory() = runBlocking {
+    fun refresh_establishesSession_persistsReadings_tracksPollTimestamp_andServesHistory() = runBlocking {
         val now = 1700010000000L
         val dao = FakeGlucoseDao()
         val creds = InMemoryDexcomCredentialStore(
@@ -131,10 +140,16 @@ class GlucoseRepositoryImplTest {
             }
         }
         val repo = GlucoseRepositoryImpl(client, dao, creds, nowMillis = { now })
+        assertNull(repo.lastSuccessfulPoll.value)
 
         val result = repo.refresh()
 
-        assertTrue(result.isSuccess)
+        assertTrue(result is GlucoseRefreshResult.NewData)
+        val newData = result as GlucoseRefreshResult.NewData
+        assertEquals(118, newData.latestReading.value)
+        assertEquals(2, newData.newReadingCount)
+        assertEquals(now, newData.polledAtMillis)
+        assertEquals(now, repo.lastSuccessfulPoll.value)
         assertEquals("11111111-1111-1111-1111-111111111111", creds.getAccountId())
         assertEquals("22222222-2222-2222-2222-222222222222", creds.getSessionId())
 
@@ -148,6 +163,58 @@ class GlucoseRepositoryImplTest {
 
         val lastSixHours = repo.getHistory(hours = 6)
         assertEquals(2, lastSixHours.size)
+    }
+
+    @Test
+    fun refresh_distinguishesNewDataFromNoNewData_andTracksLastSuccessfulPoll() = runBlocking {
+        var now = 1700010000000L
+        val dao = FakeGlucoseDao()
+        val creds = InMemoryDexcomCredentialStore(
+            initialUsername = "parent@example.com",
+            initialPassword = "secret",
+            initialAccountId = "11111111-1111-1111-1111-111111111111",
+            initialSessionId = "22222222-2222-2222-2222-222222222222"
+        )
+        var payload = """
+            [{"WT":"Date(1700009940000)","ST":"Date(1700009940000)","DT":"Date(1700009940000-0500)","Value":115,"Trend":"Flat"}]
+        """.trimIndent()
+
+        val client = shareClient { _ -> 200 to payload }
+        val repo = GlucoseRepositoryImpl(client, dao, creds, nowMillis = { now })
+
+        // 1. Initial reading -> NewData
+        val first = repo.refresh()
+        assertTrue(first is GlucoseRefreshResult.NewData)
+        assertEquals(now, repo.lastSuccessfulPoll.value)
+
+        // 2. Same reading returned again -> NoNewData (still updates lastSuccessfulPoll)
+        now += 90_000L
+        val second = repo.refresh()
+        assertTrue(second is GlucoseRefreshResult.NoNewData)
+        assertEquals(now, (second as GlucoseRefreshResult.NoNewData).polledAtMillis)
+        assertEquals(now, repo.lastSuccessfulPoll.value)
+
+        // 3. Empty reading list -> NoNewData (still updates lastSuccessfulPoll)
+        now += 90_000L
+        payload = "[]"
+        val third = repo.refresh()
+        assertTrue(third is GlucoseRefreshResult.NoNewData)
+        assertEquals(now, repo.lastSuccessfulPoll.value)
+
+        // 4. Newer reading arrives -> NewData with count = 1
+        now += 120_000L
+        payload = """
+            [
+              {"WT":"Date(1700010240000)","ST":"Date(1700010240000)","DT":"Date(1700010240000-0500)","Value":122,"Trend":"FortyFiveUp"},
+              {"WT":"Date(1700009940000)","ST":"Date(1700009940000)","DT":"Date(1700009940000-0500)","Value":115,"Trend":"Flat"}
+            ]
+        """.trimIndent()
+        val fourth = repo.refresh()
+        assertTrue(fourth is GlucoseRefreshResult.NewData)
+        val newData = fourth as GlucoseRefreshResult.NewData
+        assertEquals(122, newData.latestReading.value)
+        assertEquals(1, newData.newReadingCount)
+        assertEquals(now, repo.lastSuccessfulPoll.value)
     }
 
     @Test
@@ -184,12 +251,53 @@ class GlucoseRepositoryImplTest {
 
         val result = repo.refresh()
 
-        assertTrue(result.isSuccess)
+        assertTrue(result is GlucoseRefreshResult.NewData)
         assertEquals(1, loginCalls)
         assertEquals(2, readCalls)
         assertEquals("fresh-session-id", creds.getSessionId())
+        assertEquals(now, repo.lastSuccessfulPoll.value)
         assertEquals(95, repo.observeLatest().first()?.value)
         assertEquals(Trend.Down, repo.observeLatest().first()?.trend)
+    }
+
+    @Test
+    fun refresh_onHttp401_reauthenticatesOnceAndSucceeds() = runBlocking {
+        val now = 1700010000000L
+        val dao = FakeGlucoseDao()
+        val creds = InMemoryDexcomCredentialStore(
+            initialUsername = "parent@example.com",
+            initialPassword = "secret",
+            initialAccountId = "11111111-1111-1111-1111-111111111111",
+            initialSessionId = "expired-session-id"
+        )
+        var loginCalls = 0
+        var readCalls = 0
+
+        val client = shareClient { req ->
+            when {
+                req.url.encodedPath.endsWith(ShareConstants.LOGIN_BY_ID) -> {
+                    loginCalls++
+                    200 to "\"fresh-session-id\""
+                }
+                req.url.encodedPath.endsWith(ShareConstants.READ_GLUCOSE) -> {
+                    readCalls++
+                    if (req.url.queryParameter("sessionId") == "expired-session-id") {
+                        401 to ""
+                    } else {
+                        200 to "[]"
+                    }
+                }
+                else -> 404 to ""
+            }
+        }
+        val repo = GlucoseRepositoryImpl(client, dao, creds, nowMillis = { now })
+
+        val result = repo.refresh()
+
+        assertTrue(result is GlucoseRefreshResult.NoNewData)
+        assertEquals(1, loginCalls)
+        assertEquals(2, readCalls)
+        assertEquals(now, repo.lastSuccessfulPoll.value)
     }
 
     @Test
@@ -218,10 +326,94 @@ class GlucoseRepositoryImplTest {
 
         val result = repo.refresh()
 
-        assertTrue(result.isFailure)
-        assertTrue(result.exceptionOrNull() is ShareApiException.SessionExpiredException)
+        assertTrue(result is GlucoseRefreshResult.RequestFailed)
+        val failure = result as GlucoseRefreshResult.RequestFailed
+        assertEquals(GlucoseRefreshFailureReason.SESSION_EXPIRED, failure.reason)
         assertEquals(2, readCalls)
         assertNull(creds.getSessionId())
+        assertNull(repo.lastSuccessfulPoll.value)
+    }
+
+    @Test
+    fun refresh_onNetworkTimeout_returnsTimeoutFailureWithoutUpdatingLastSuccessfulPoll() = runBlocking {
+        var now = 1700010000000L
+        val dao = FakeGlucoseDao()
+        val creds = InMemoryDexcomCredentialStore(
+            initialUsername = "parent@example.com",
+            initialPassword = "secret",
+            initialAccountId = "11111111-1111-1111-1111-111111111111",
+            initialSessionId = "22222222-2222-2222-2222-222222222222"
+        )
+        var shouldTimeout = false
+        val client = shareClient(retryBackoffMillis = listOf(10L, 20L)) { _ ->
+            if (shouldTimeout) {
+                throw SocketTimeoutException("Read timed out")
+            }
+            200 to """[{"WT":"Date($now)","ST":"Date($now)","DT":"Date($now-0500)","Value":110,"Trend":"Flat"}]"""
+        }
+        val repo = GlucoseRepositoryImpl(client, dao, creds, nowMillis = { now })
+
+        // First poll succeeds and sets lastSuccessfulPoll
+        assertTrue(repo.refresh() is GlucoseRefreshResult.NewData)
+        val firstPollTime = now
+        assertEquals(firstPollTime, repo.lastSuccessfulPoll.value)
+
+        // Second poll times out -> RequestFailed(NETWORK_TIMEOUT), lastSuccessfulPoll unchanged
+        now += 90_000L
+        shouldTimeout = true
+        val failed = repo.refresh()
+
+        assertTrue(failed is GlucoseRefreshResult.RequestFailed)
+        val requestFailed = failed as GlucoseRefreshResult.RequestFailed
+        assertEquals(GlucoseRefreshFailureReason.NETWORK_TIMEOUT, requestFailed.reason)
+        assertEquals(firstPollTime, repo.lastSuccessfulPoll.value)
+    }
+
+    @Test
+    fun refresh_onIOException_returnsNetworkErrorWithoutCrashing() = runBlocking {
+        val creds = InMemoryDexcomCredentialStore(
+            initialUsername = "parent@example.com",
+            initialPassword = "secret",
+            initialAccountId = "11111111-1111-1111-1111-111111111111",
+            initialSessionId = "22222222-2222-2222-2222-222222222222"
+        )
+        val client = shareClient(retryBackoffMillis = listOf(10L)) { _ ->
+            throw IOException("Network unreachable")
+        }
+        val repo = GlucoseRepositoryImpl(client, FakeGlucoseDao(), creds)
+
+        val result = repo.refresh()
+
+        assertTrue(result is GlucoseRefreshResult.RequestFailed)
+        val failed = result as GlucoseRefreshResult.RequestFailed
+        assertEquals(GlucoseRefreshFailureReason.NETWORK_ERROR, failed.reason)
+        assertNull(repo.lastSuccessfulPoll.value)
+    }
+
+    @Test
+    fun refresh_onTransientIOExceptionThenSuccess_retriesAndUpdatesLastSuccessfulPoll() = runBlocking {
+        val now = 1700010000000L
+        val creds = InMemoryDexcomCredentialStore(
+            initialUsername = "parent@example.com",
+            initialPassword = "secret",
+            initialAccountId = "11111111-1111-1111-1111-111111111111",
+            initialSessionId = "22222222-2222-2222-2222-222222222222"
+        )
+        var attempts = 0
+        val client = shareClient(retryBackoffMillis = listOf(10L, 20L)) { _ ->
+            attempts++
+            if (attempts == 1) {
+                throw IOException("Temporary socket reset")
+            }
+            200 to """[{"WT":"Date($now)","ST":"Date($now)","DT":"Date($now-0500)","Value":130,"Trend":"Flat"}]"""
+        }
+        val repo = GlucoseRepositoryImpl(client, FakeGlucoseDao(), creds, nowMillis = { now })
+
+        val result = repo.refresh()
+
+        assertTrue(result is GlucoseRefreshResult.NewData)
+        assertEquals(2, attempts)
+        assertEquals(now, repo.lastSuccessfulPoll.value)
     }
 
     @Test
@@ -234,7 +426,9 @@ class GlucoseRepositoryImplTest {
 
         val result = repo.refresh()
 
-        assertTrue(result.isFailure)
-        assertTrue(result.exceptionOrNull() is ShareApiException.AuthenticationException)
+        assertTrue(result is GlucoseRefreshResult.RequestFailed)
+        val failed = result as GlucoseRefreshResult.RequestFailed
+        assertEquals(GlucoseRefreshFailureReason.AUTHENTICATION_FAILED, failed.reason)
+        assertNull(repo.lastSuccessfulPoll.value)
     }
 }

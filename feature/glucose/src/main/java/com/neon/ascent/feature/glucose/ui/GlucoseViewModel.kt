@@ -3,13 +3,15 @@ package com.neon.ascent.feature.glucose.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.neon.ascent.core.data.glucose.DexcomCredentialStore
-import com.neon.ascent.core.data.glucose.ShareApiException
 import com.neon.ascent.core.domain.alarm.AlarmEngine
+import com.neon.ascent.core.domain.alarm.AlarmReason
 import com.neon.ascent.core.domain.alarm.AlarmRule
 import com.neon.ascent.core.domain.alarm.AlarmState
 import com.neon.ascent.core.domain.glucose.GlucoseAlarmPreferences
 import com.neon.ascent.core.domain.glucose.GlucoseFollowerController
 import com.neon.ascent.core.domain.glucose.GlucoseReading
+import com.neon.ascent.core.domain.glucose.GlucoseRefreshFailureReason
+import com.neon.ascent.core.domain.glucose.GlucoseRefreshResult
 import com.neon.ascent.core.domain.glucose.GlucoseRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -84,32 +86,62 @@ class GlucoseViewModel internal constructor(
             latest to glucoseRepository.getHistory(historyHours)
         }
 
+    private val syncAndPollFlow: Flow<Pair<SyncState, Long?>> = combine(
+        syncState,
+        glucoseRepository.lastSuccessfulPoll,
+    ) { sync, lastPoll ->
+        sync to lastPoll
+    }
+
     val uiState: StateFlow<GlucoseUiState> = combine(
         readingsFlow,
         followerController.isFollowing,
         alarmPreferences.alarmRule,
         evaluationTicker,
-        syncState,
-    ) { (latest, history), isFollowing, rule, _, sync ->
+        syncAndPollFlow,
+    ) { (latest, history), isFollowing, rule, _, (sync, lastSuccessfulPoll) ->
+        val now = nowMillis()
         val decision = alarmStateMutex.withLock {
             val evaluated = alarmEngine.evaluate(
                 latest = latest,
                 history = history,
                 rule = rule,
                 currentState = currentAlarmState,
-                now = nowMillis(),
+                now = now,
             )
             currentAlarmState = evaluated.state
             evaluated
         }
 
-        val effectiveError = if (!credentialStore.hasCredentials()) {
+        val hasCredentials = credentialStore.hasCredentials()
+        val effectiveError = if (!hasCredentials) {
             GlucoseError.CredentialsMissing
         } else {
             sync.syncError
         }
 
-        val lastUpdated = listOfNotNull(sync.lastSyncMillis, latest?.timestamp).maxOrNull()
+        val effectiveLastSuccessfulPoll = listOfNotNull(
+            sync.lastSyncMillis,
+            lastSuccessfulPoll,
+        ).maxOrNull()
+
+        val lastUpdated = listOfNotNull(
+            effectiveLastSuccessfulPoll,
+            latest?.timestamp,
+        ).maxOrNull()
+
+        val timeoutMillis = rule.noDataTimeoutMinutes.coerceAtLeast(1) * MILLIS_PER_MINUTE
+        val isSensorDataMissingOrStale = latest == null || (now - latest.timestamp) > timeoutMillis
+
+        val reliabilityStatus = when {
+            !hasCredentials -> GlucoseReliabilityStatus.CREDENTIALS_REQUIRED
+            effectiveError is GlucoseError.ShareUnreachable ||
+                effectiveError is GlucoseError.AuthenticationFailed ->
+                GlucoseReliabilityStatus.SHARE_UNREACHABLE
+
+            isSensorDataMissingOrStale -> GlucoseReliabilityStatus.NO_SENSOR_DATA
+            else -> GlucoseReliabilityStatus.HEALTHY
+        }
 
         GlucoseUiState(
             latest = latest,
@@ -121,6 +153,9 @@ class GlucoseViewModel internal constructor(
             isRefreshing = sync.isRefreshing,
             error = effectiveError,
             lastUpdatedMillis = lastUpdated,
+            lastSuccessfulPollMillis = effectiveLastSuccessfulPoll,
+            hasCredentials = hasCredentials,
+            reliabilityStatus = reliabilityStatus,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -130,6 +165,15 @@ class GlucoseViewModel internal constructor(
 
     /** Enables persistent glucose monitoring and starts the background follower service. */
     fun startFollowing() {
+        if (!credentialStore.hasCredentials()) {
+            syncState.update {
+                it.copy(
+                    syncError = GlucoseError.CredentialsMissing,
+                    evaluationCounter = it.evaluationCounter + 1L,
+                )
+            }
+            return
+        }
         viewModelScope.launch {
             followerController.startFollowing()
         }
@@ -160,28 +204,39 @@ class GlucoseViewModel internal constructor(
 
             syncState.update { it.copy(isRefreshing = true, syncError = null) }
 
-            val result = glucoseRepository.refresh()
-            result.fold(
-                onSuccess = {
+            when (val result = glucoseRepository.refresh()) {
+                is GlucoseRefreshResult.NewData -> {
                     syncState.update {
                         it.copy(
                             isRefreshing = false,
                             syncError = null,
-                            lastSyncMillis = nowMillis(),
+                            lastSyncMillis = result.polledAtMillis,
                             evaluationCounter = it.evaluationCounter + 1L,
                         )
                     }
-                },
-                onFailure = { error ->
+                }
+
+                is GlucoseRefreshResult.NoNewData -> {
                     syncState.update {
                         it.copy(
                             isRefreshing = false,
-                            syncError = mapRefreshError(error),
+                            syncError = null,
+                            lastSyncMillis = result.polledAtMillis,
                             evaluationCounter = it.evaluationCounter + 1L,
                         )
                     }
-                },
-            )
+                }
+
+                is GlucoseRefreshResult.RequestFailed -> {
+                    syncState.update {
+                        it.copy(
+                            isRefreshing = false,
+                            syncError = mapRefreshFailure(result),
+                            evaluationCounter = it.evaluationCounter + 1L,
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -233,6 +288,16 @@ class GlucoseViewModel internal constructor(
     }
 
     /**
+     * Triggers a forced high-priority test alarm notification via [GlucoseFollowerController],
+     * even when no live glucose readings are present.
+     */
+    fun triggerTestAlarm(reason: AlarmReason = AlarmReason.URGENT_LOW) {
+        viewModelScope.launch {
+            followerController.triggerTestAlarm(reason)
+        }
+    }
+
+    /**
      * Updates one or more alarm threshold or configuration fields in DataStore.
      * Unspecified (`null`) parameters preserve their current persisted values.
      */
@@ -265,26 +330,26 @@ class GlucoseViewModel internal constructor(
         }
     }
 
-    private fun mapRefreshError(error: Throwable): GlucoseError {
+    private fun mapRefreshFailure(failure: GlucoseRefreshResult.RequestFailed): GlucoseError {
         if (!credentialStore.hasCredentials()) {
             return GlucoseError.CredentialsMissing
         }
-        return when (error) {
-            is ShareApiException.AuthenticationException -> {
-                if (error.message?.contains("not configured", ignoreCase = true) == true) {
+        return when (failure.reason) {
+            GlucoseRefreshFailureReason.AUTHENTICATION_FAILED -> {
+                if (failure.message.contains("not configured", ignoreCase = true)) {
                     GlucoseError.CredentialsMissing
                 } else {
-                    GlucoseError.AuthenticationFailed(error.message)
+                    GlucoseError.AuthenticationFailed(failure.message)
                 }
             }
 
-            is ShareApiException.NetworkException,
-            is ShareApiException.HttpErrorException,
-            is ShareApiException.SessionExpiredException,
-            is ShareApiException.ParseException,
-            -> GlucoseError.ShareUnreachable(error.message)
-
-            else -> GlucoseError.ShareUnreachable(error.message)
+            GlucoseRefreshFailureReason.NETWORK_TIMEOUT,
+            GlucoseRefreshFailureReason.NETWORK_ERROR,
+            GlucoseRefreshFailureReason.SESSION_EXPIRED,
+            GlucoseRefreshFailureReason.SERVER_ERROR,
+            GlucoseRefreshFailureReason.PARSE_ERROR,
+            GlucoseRefreshFailureReason.UNKNOWN,
+            -> GlucoseError.ShareUnreachable(failure.message)
         }
     }
 

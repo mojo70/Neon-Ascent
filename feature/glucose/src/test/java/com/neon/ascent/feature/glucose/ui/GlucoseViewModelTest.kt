@@ -1,13 +1,14 @@
 package com.neon.ascent.feature.glucose.ui
 
 import com.neon.ascent.core.data.glucose.DexcomCredentialStore
-import com.neon.ascent.core.data.glucose.ShareApiException
 import com.neon.ascent.core.domain.alarm.AlarmReason
 import com.neon.ascent.core.domain.alarm.AlarmRule
 import com.neon.ascent.core.domain.alarm.AlarmState
 import com.neon.ascent.core.domain.glucose.GlucoseAlarmPreferences
 import com.neon.ascent.core.domain.glucose.GlucoseFollowerController
 import com.neon.ascent.core.domain.glucose.GlucoseReading
+import com.neon.ascent.core.domain.glucose.GlucoseRefreshFailureReason
+import com.neon.ascent.core.domain.glucose.GlucoseRefreshResult
 import com.neon.ascent.core.domain.glucose.GlucoseRepository
 import com.neon.ascent.core.domain.glucose.Trend
 import kotlinx.coroutines.Dispatchers
@@ -15,6 +16,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -290,7 +292,9 @@ class GlucoseViewModelTest {
     @Test
     fun missingCredentials_surfacesErrorAndClearsAfterSaveCredentials() = runTest(testDispatcher) {
         val now = 1_700_000_000_000L
-        val repository = FakeGlucoseRepository(initialLatest = null)
+        val repository = FakeGlucoseRepository(initialLatest = null).apply {
+            nextRefreshResult = GlucoseRefreshResult.NoNewData(polledAtMillis = now)
+        }
         val controller = FakeGlucoseFollowerController()
         val preferences = FakeGlucoseAlarmPreferences()
         val credentials = FakeDexcomCredentialStore(username = null, password = null)
@@ -343,26 +347,153 @@ class GlucoseViewModelTest {
             val collectJob = startCollecting(viewModel)
             advanceUntilIdle()
 
-            repository.nextRefreshResult = Result.failure(
-                ShareApiException.NetworkException("Socket timeout"),
+            repository.nextRefreshResult = GlucoseRefreshResult.RequestFailed(
+                reason = GlucoseRefreshFailureReason.NETWORK_TIMEOUT,
+                message = "Socket timeout",
             )
             viewModel.refresh()
             advanceUntilIdle()
             assertTrue(viewModel.uiState.value.error is GlucoseError.ShareUnreachable)
 
-            repository.nextRefreshResult = Result.failure(
-                ShareApiException.AuthenticationException(httpCode = 500, message = "Invalid password"),
+            repository.nextRefreshResult = GlucoseRefreshResult.RequestFailed(
+                reason = GlucoseRefreshFailureReason.AUTHENTICATION_FAILED,
+                message = "Invalid password",
             )
             viewModel.refresh()
             advanceUntilIdle()
             assertTrue(viewModel.uiState.value.error is GlucoseError.AuthenticationFailed)
 
             now += 60_000L
-            repository.nextRefreshResult = Result.success(Unit)
+            repository.nextRefreshResult = GlucoseRefreshResult.NoNewData(polledAtMillis = now)
             viewModel.refresh()
             advanceUntilIdle()
             assertNull(viewModel.uiState.value.error)
             assertEquals(now, viewModel.uiState.value.lastUpdatedMillis)
+
+            collectJob.cancel()
+        }
+
+    @Test
+    fun triggerTestAlarm_delegatesToFollowerControllerEvenWithoutLiveData() = runTest(testDispatcher) {
+        val repository = FakeGlucoseRepository(initialLatest = null, historyReadings = emptyList())
+        val controller = FakeGlucoseFollowerController(initialFollowing = false)
+        val preferences = FakeGlucoseAlarmPreferences()
+        val credentials = FakeDexcomCredentialStore(username = null, password = null)
+        val ticker = MutableSharedFlow<Unit>(replay = 1).apply { tryEmit(Unit) }
+
+        val viewModel = GlucoseViewModel(
+            glucoseRepository = repository,
+            followerController = controller,
+            alarmPreferences = preferences,
+            credentialStore = credentials,
+            nowMillis = { 1_700_000_000_000L },
+            evaluationTicker = ticker,
+        )
+
+        viewModel.triggerTestAlarm()
+        advanceUntilIdle()
+
+        assertEquals(listOf(AlarmReason.URGENT_LOW), controller.testAlarmRequests)
+    }
+
+    @Test
+    fun startFollowing_blockedWhenCredentialsMissing() = runTest(testDispatcher) {
+        val repository = FakeGlucoseRepository(initialLatest = null, historyReadings = emptyList())
+        val controller = FakeGlucoseFollowerController(initialFollowing = false)
+        val preferences = FakeGlucoseAlarmPreferences()
+        val credentials = FakeDexcomCredentialStore(username = null, password = null)
+        val ticker = MutableSharedFlow<Unit>(replay = 1).apply { tryEmit(Unit) }
+
+        val viewModel = GlucoseViewModel(
+            glucoseRepository = repository,
+            followerController = controller,
+            alarmPreferences = preferences,
+            credentialStore = credentials,
+            nowMillis = { 1_700_000_000_000L },
+            evaluationTicker = ticker,
+        )
+
+        val collectJob = startCollecting(viewModel)
+        advanceUntilIdle()
+
+        assertFalse(viewModel.uiState.value.hasCredentials)
+        assertEquals(GlucoseReliabilityStatus.CREDENTIALS_REQUIRED, viewModel.uiState.value.reliabilityStatus)
+
+        viewModel.startFollowing()
+        advanceUntilIdle()
+
+        assertEquals(0, controller.startCount)
+        assertFalse(viewModel.uiState.value.isFollowing)
+        assertEquals(GlucoseError.CredentialsMissing, viewModel.uiState.value.error)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun reliabilityStatus_distinguishesNoSensorDataFromShareUnreachableAndPreservesLastSuccessfulPoll() =
+        runTest(testDispatcher) {
+            var now = 1_700_000_000_000L
+            val repository = FakeGlucoseRepository(initialLatest = null, historyReadings = emptyList())
+            val controller = FakeGlucoseFollowerController(initialFollowing = true)
+            val preferences = FakeGlucoseAlarmPreferences(initialRule = AlarmRule(noDataTimeoutMinutes = 20))
+            val credentials = FakeDexcomCredentialStore(username = "user", password = "pw")
+            val ticker = MutableSharedFlow<Unit>(replay = 1).apply { tryEmit(Unit) }
+
+            val viewModel = GlucoseViewModel(
+                glucoseRepository = repository,
+                followerController = controller,
+                alarmPreferences = preferences,
+                credentialStore = credentials,
+                nowMillis = { now },
+                evaluationTicker = ticker,
+            )
+
+            val collectJob = startCollecting(viewModel)
+            advanceUntilIdle()
+
+            // Credentials exist, Share has not failed, but sensor has no data -> NO_SENSOR_DATA
+            assertTrue(viewModel.uiState.value.hasCredentials)
+            assertEquals(GlucoseReliabilityStatus.NO_SENSOR_DATA, viewModel.uiState.value.reliabilityStatus)
+            assertNull(viewModel.uiState.value.lastSuccessfulPollMillis)
+
+            // Successful poll with fresh reading -> HEALTHY and lastSuccessfulPollMillis recorded
+            val firstPollAt = now
+            val freshReading = GlucoseReading(value = 116, timestamp = now - 60_000L, trend = Trend.Flat)
+            repository.emitLatest(freshReading, listOf(freshReading))
+            repository.nextRefreshResult = GlucoseRefreshResult.NewData(
+                latestReading = freshReading,
+                newReadingCount = 1,
+                polledAtMillis = firstPollAt,
+            )
+            viewModel.refresh()
+            advanceUntilIdle()
+
+            assertEquals(GlucoseReliabilityStatus.HEALTHY, viewModel.uiState.value.reliabilityStatus)
+            assertEquals(firstPollAt, viewModel.uiState.value.lastSuccessfulPollMillis)
+
+            // Sensor stops sending beyond timeout, Share still reachable -> NO_SENSOR_DATA
+            now += 25 * 60_000L
+            val healthyEmptyPollAt = now
+            repository.nextRefreshResult = GlucoseRefreshResult.NoNewData(polledAtMillis = healthyEmptyPollAt)
+            viewModel.refresh()
+            advanceUntilIdle()
+
+            assertEquals(GlucoseReliabilityStatus.NO_SENSOR_DATA, viewModel.uiState.value.reliabilityStatus)
+            assertNull(viewModel.uiState.value.error)
+            assertEquals(healthyEmptyPollAt, viewModel.uiState.value.lastSuccessfulPollMillis)
+
+            // Subsequent Share outage -> SHARE_UNREACHABLE while preserving last successful poll time
+            now += 18 * 60_000L
+            repository.nextRefreshResult = GlucoseRefreshResult.RequestFailed(
+                reason = GlucoseRefreshFailureReason.NETWORK_ERROR,
+                message = "Unable to resolve host",
+            )
+            viewModel.refresh()
+            advanceUntilIdle()
+
+            assertEquals(GlucoseReliabilityStatus.SHARE_UNREACHABLE, viewModel.uiState.value.reliabilityStatus)
+            assertTrue(viewModel.uiState.value.error is GlucoseError.ShareUnreachable)
+            assertEquals(healthyEmptyPollAt, viewModel.uiState.value.lastSuccessfulPollMillis)
 
             collectJob.cancel()
         }
@@ -377,11 +508,13 @@ class GlucoseViewModelTest {
         private var historyReadings: List<GlucoseReading> = initialLatest?.let(::listOf).orEmpty(),
     ) : GlucoseRepository {
         private val latestFlow = MutableStateFlow(initialLatest)
+        private val lastPollFlow = MutableStateFlow<Long?>(null)
+        override val lastSuccessfulPoll: StateFlow<Long?> = lastPollFlow
         var lastRequestedHistoryHours: Int? = null
             private set
         var refreshCount = 0
             private set
-        var nextRefreshResult: Result<Unit> = Result.success(Unit)
+        var nextRefreshResult: GlucoseRefreshResult = GlucoseRefreshResult.NoNewData(polledAtMillis = 0L)
 
         fun emitLatest(reading: GlucoseReading?, history: List<GlucoseReading>) {
             historyReadings = history
@@ -390,9 +523,15 @@ class GlucoseViewModelTest {
 
         override fun observeLatest(): Flow<GlucoseReading?> = latestFlow
 
-        override suspend fun refresh(): Result<Unit> {
+        override suspend fun refresh(): GlucoseRefreshResult {
             refreshCount++
-            return nextRefreshResult
+            val result = nextRefreshResult
+            when (result) {
+                is GlucoseRefreshResult.NewData -> lastPollFlow.value = result.polledAtMillis
+                is GlucoseRefreshResult.NoNewData -> lastPollFlow.value = result.polledAtMillis
+                is GlucoseRefreshResult.RequestFailed -> Unit
+            }
+            return result
         }
 
         override suspend fun getHistory(hours: Int): List<GlucoseReading> {
@@ -411,6 +550,7 @@ class GlucoseViewModelTest {
             private set
         var lastSnoozeRequest: Pair<Int, AlarmReason?>? = null
             private set
+        val testAlarmRequests = mutableListOf<AlarmReason>()
 
         override val isFollowing: Flow<Boolean> = followingFlow
 
@@ -426,6 +566,10 @@ class GlucoseViewModelTest {
 
         override suspend fun snoozeAlarm(minutes: Int, reason: AlarmReason?) {
             lastSnoozeRequest = minutes to reason
+        }
+
+        override suspend fun triggerTestAlarm(reason: AlarmReason) {
+            testAlarmRequests += reason
         }
     }
 

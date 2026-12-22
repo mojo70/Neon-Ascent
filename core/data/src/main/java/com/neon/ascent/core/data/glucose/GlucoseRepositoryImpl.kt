@@ -2,9 +2,14 @@ package com.neon.ascent.core.data.glucose
 
 import android.util.Log
 import com.neon.ascent.core.domain.glucose.GlucoseReading
+import com.neon.ascent.core.domain.glucose.GlucoseRefreshFailureReason
+import com.neon.ascent.core.domain.glucose.GlucoseRefreshResult
 import com.neon.ascent.core.domain.glucose.GlucoseRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
@@ -17,6 +22,8 @@ import javax.inject.Singleton
  *
  * Room is the single source of truth for all observations and history queries.
  * Concurrent [refresh] calls are serialized to avoid duplicate re-authentication storms.
+ * Tracks [lastSuccessfulPoll] and returns [GlucoseRefreshResult] so callers can distinguish
+ * new readings, no new data, and request failures.
  */
 @Singleton
 class GlucoseRepositoryImpl internal constructor(
@@ -39,6 +46,9 @@ class GlucoseRepositoryImpl internal constructor(
     )
 
     private val refreshMutex = Mutex()
+    private val _lastSuccessfulPoll = MutableStateFlow<Long?>(null)
+
+    override val lastSuccessfulPoll: StateFlow<Long?> = _lastSuccessfulPoll.asStateFlow()
 
     override fun observeLatest(): Flow<GlucoseReading?> =
         glucoseDao.getLatest().map { entity -> entity?.toDomain() }
@@ -49,58 +59,82 @@ class GlucoseRepositoryImpl internal constructor(
         return glucoseDao.getSince(sinceTimestamp).first().map { it.toDomain() }
     }
 
-    override suspend fun refresh(): Result<Unit> = refreshMutex.withLock {
+    override suspend fun refresh(): GlucoseRefreshResult = refreshMutex.withLock {
         try {
             val cachedSessionId = credentialStore.getSessionId()
 
-            if (cachedSessionId != null) {
-                val firstAttempt = shareApiClient.getLatestReadings(
+            val fetchResult = if (cachedSessionId != null) {
+                shareApiClient.getLatestReadings(
                     sessionId = cachedSessionId,
+                    minutes = DEFAULT_FETCH_MINUTES,
+                    maxCount = DEFAULT_MAX_COUNT,
+                    reauthenticate = {
+                        logDebug("Cached Dexcom Share session expired; re-authenticating once")
+                        credentialStore.clearSession()
+                        establishSession()
+                    }
+                )
+            } else {
+                val freshSessionId = establishSession().getOrElse { authError ->
+                    return@withLock mapFailure(authError)
+                }
+                shareApiClient.getLatestReadings(
+                    sessionId = freshSessionId,
                     minutes = DEFAULT_FETCH_MINUTES,
                     maxCount = DEFAULT_MAX_COUNT
                 )
-                if (firstAttempt.isSuccess) {
-                    persistAndPrune(firstAttempt.getOrThrow())
-                    return@withLock Result.success(Unit)
-                }
-
-                val error = firstAttempt.exceptionOrNull()
-                if (error !is ShareApiException.SessionExpiredException) {
-                    return@withLock Result.failure(error ?: IllegalStateException("Unknown Share API error"))
-                }
-
-                // Session expired: clear it and re-authenticate exactly once.
-                logDebug("Cached Dexcom Share session expired; re-authenticating once")
-                credentialStore.clearSession()
             }
-
-            val freshSessionId = establishSession().getOrElse { authError ->
-                return@withLock Result.failure(authError)
-            }
-
-            val fetchResult = shareApiClient.getLatestReadings(
-                sessionId = freshSessionId,
-                minutes = DEFAULT_FETCH_MINUTES,
-                maxCount = DEFAULT_MAX_COUNT
-            )
 
             fetchResult.fold(
                 onSuccess = { readings ->
-                    persistAndPrune(readings)
-                    Result.success(Unit)
+                    handleSuccessfulFetch(readings)
                 },
                 onFailure = { error ->
                     if (error is ShareApiException.SessionExpiredException) {
                         credentialStore.clearSession()
                     }
-                    Result.failure(error)
+                    mapFailure(error)
                 }
             )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             logWarn("Glucose refresh failed unexpectedly: ${e.javaClass.simpleName}")
-            Result.failure(e)
+            GlucoseRefreshResult.RequestFailed(
+                reason = GlucoseRefreshFailureReason.UNKNOWN,
+                message = "Unexpected glucose refresh failure (${e.javaClass.simpleName})",
+                cause = null
+            )
+        }
+    }
+
+    private suspend fun handleSuccessfulFetch(readings: List<GlucoseReading>): GlucoseRefreshResult {
+        val previousLatestTimestamp = glucoseDao.getLatest().first()?.timestamp
+        val polledAt = nowMillis()
+
+        if (readings.isNotEmpty()) {
+            glucoseDao.insertAll(readings.map { it.toEntity() })
+        }
+        val cutoff = polledAt - RETENTION_MILLIS
+        glucoseDao.deleteOlderThan(cutoff)
+
+        _lastSuccessfulPoll.value = polledAt
+
+        val newReadings = if (previousLatestTimestamp == null) {
+            readings
+        } else {
+            readings.filter { it.timestamp > previousLatestTimestamp }
+        }
+
+        val newestReading = newReadings.maxByOrNull { it.timestamp }
+        return if (newestReading != null) {
+            GlucoseRefreshResult.NewData(
+                latestReading = newestReading,
+                newReadingCount = newReadings.size,
+                polledAtMillis = polledAt
+            )
+        } else {
+            GlucoseRefreshResult.NoNewData(polledAtMillis = polledAt)
         }
     }
 
@@ -146,20 +180,41 @@ class GlucoseRepositoryImpl internal constructor(
         return Result.success(sessionId)
     }
 
-    private suspend fun persistAndPrune(readings: List<GlucoseReading>) {
-        if (readings.isNotEmpty()) {
-            glucoseDao.insertAll(readings.map { it.toEntity() })
+    private fun mapFailure(error: Throwable): GlucoseRefreshResult.RequestFailed {
+        val reason = when (error) {
+            is ShareApiException.NetworkException ->
+                if (error.isTimeout) {
+                    GlucoseRefreshFailureReason.NETWORK_TIMEOUT
+                } else {
+                    GlucoseRefreshFailureReason.NETWORK_ERROR
+                }
+            is ShareApiException.AuthenticationException ->
+                GlucoseRefreshFailureReason.AUTHENTICATION_FAILED
+            is ShareApiException.SessionExpiredException ->
+                GlucoseRefreshFailureReason.SESSION_EXPIRED
+            is ShareApiException.HttpErrorException ->
+                GlucoseRefreshFailureReason.SERVER_ERROR
+            is ShareApiException.ParseException ->
+                GlucoseRefreshFailureReason.PARSE_ERROR
+            else -> GlucoseRefreshFailureReason.UNKNOWN
         }
-        val cutoff = nowMillis() - RETENTION_MILLIS
-        glucoseDao.deleteOlderThan(cutoff)
+
+        val safeMessage = ShareApiClient.sanitizeSensitiveText(
+            error.message?.takeIf { it.isNotBlank() } ?: "Dexcom Share request failed"
+        )
+        return GlucoseRefreshResult.RequestFailed(
+            reason = reason,
+            message = safeMessage,
+            cause = error
+        )
     }
 
     private fun logDebug(message: String) {
-        runCatching { Log.d(TAG, message) }
+        runCatching { Log.d(TAG, ShareApiClient.sanitizeSensitiveText(message)) }
     }
 
     private fun logWarn(message: String) {
-        runCatching { Log.w(TAG, message) }
+        runCatching { Log.w(TAG, ShareApiClient.sanitizeSensitiveText(message)) }
     }
 
     companion object {

@@ -15,11 +15,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -63,6 +66,9 @@ fun AlarmControls(
     onSnooze: (Int) -> Unit,
     modifier: Modifier = Modifier,
     snoozeMinutes: Int = GlucoseViewModel.DEFAULT_SNOOZE_MINUTES,
+    hasCredentials: Boolean = true,
+    onConfigureCredentials: () -> Unit = {},
+    onTestAlarm: () -> Unit = {},
 ) {
     val theme = LocalNeonTheme.current
     val alarmState = alarmDecision?.state
@@ -193,7 +199,10 @@ fun AlarmControls(
 
             HorizontalDivider(color = theme.hairline)
 
-            // Start / Stop Following toggle
+            // Start / Stop Following toggle (disabled with explanation if credentials are not set)
+            val canToggleFollower = hasCredentials || isFollowing
+            val warningColor = glucoseZoneColor(GlucoseZone.NEAR_THRESHOLD, theme)
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -202,19 +211,19 @@ fun AlarmControls(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "DEXCOM FOLLOWER",
-                        color = theme.ink,
+                        color = if (canToggleFollower) theme.ink else theme.inkMuted,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace,
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = if (isFollowing) {
-                            "Following — background polling active"
-                        } else {
-                            "Stopped — tap to start monitoring"
+                        text = when {
+                            isFollowing -> "Following — background polling active"
+                            !hasCredentials -> "Set Dexcom Share credentials to start monitoring"
+                            else -> "Stopped — tap to start monitoring"
                         },
-                        color = theme.inkMuted,
+                        color = if (!hasCredentials && !isFollowing) warningColor else theme.inkMuted,
                         fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace,
                     )
@@ -224,14 +233,15 @@ fun AlarmControls(
 
                 Switch(
                     checked = isFollowing,
+                    enabled = canToggleFollower,
                     onCheckedChange = { shouldFollow ->
                         if (shouldFollow) onStartFollowing() else onStopFollowing()
                     },
                     modifier = Modifier.semantics {
-                        contentDescription = if (isFollowing) {
-                            "Dexcom follower active, switch off to stop following"
-                        } else {
-                            "Dexcom follower stopped, switch on to start following"
+                        contentDescription = when {
+                            isFollowing -> "Dexcom follower active, switch off to stop following"
+                            !hasCredentials -> "Dexcom follower disabled until credentials are set"
+                            else -> "Dexcom follower stopped, switch on to start following"
                         }
                     },
                     colors = SwitchDefaults.colors(
@@ -240,7 +250,74 @@ fun AlarmControls(
                         uncheckedThumbColor = theme.inkMuted,
                         uncheckedTrackColor = theme.surfaceRaised,
                         uncheckedBorderColor = theme.hairline,
+                        disabledUncheckedThumbColor = theme.inkMuted.copy(alpha = 0.5f),
+                        disabledUncheckedTrackColor = theme.surfaceRaised.copy(alpha = 0.5f),
+                        disabledUncheckedBorderColor = theme.hairline.copy(alpha = 0.6f),
                     ),
+                )
+            }
+
+            if (!hasCredentials && !isFollowing) {
+                OutlinedButton(
+                    onClick = onConfigureCredentials,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(42.dp)
+                        .semantics {
+                            contentDescription = "Set Dexcom Share credentials to enable follower monitoring"
+                        },
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, warningColor.copy(alpha = 0.65f)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = warningColor,
+                    ),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Key,
+                        contentDescription = null,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "SET CREDENTIALS TO START",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        letterSpacing = 0.8.sp,
+                    )
+                }
+            }
+
+            HorizontalDivider(color = theme.hairline)
+
+            // Test Alarm action — forces a high-priority glucose_alarm notification even without live data
+            OutlinedButton(
+                onClick = onTestAlarm,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp)
+                    .semantics {
+                        contentDescription = "Trigger a high-priority test glucose alarm notification"
+                    },
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, theme.hairline),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    contentColor = theme.ink,
+                ),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.NotificationsActive,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                    tint = theme.accent,
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "TEST ALARM NOTIFICATION",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    letterSpacing = 0.8.sp,
                 )
             }
         }
@@ -326,6 +403,27 @@ private fun AlarmControlsIdleStevePreview() {
             ),
             isFollowing = false,
             alarmsEnabled = true,
+            onStartFollowing = {},
+            onStopFollowing = {},
+            onSnooze = {},
+            modifier = Modifier.padding(12.dp),
+        )
+    }
+}
+
+@Preview(name = "AlarmControls — Credentials Missing (Cyber)")
+@Composable
+private fun AlarmControlsCredentialsMissingPreview() {
+    CompositionLocalProvider(LocalNeonTheme provides NeonThemeData.cyber()) {
+        AlarmControls(
+            alarmDecision = AlarmDecision(
+                state = AlarmState.Idle,
+                shouldNotify = false,
+                message = "",
+            ),
+            isFollowing = false,
+            alarmsEnabled = true,
+            hasCredentials = false,
             onStartFollowing = {},
             onStopFollowing = {},
             onSnooze = {},

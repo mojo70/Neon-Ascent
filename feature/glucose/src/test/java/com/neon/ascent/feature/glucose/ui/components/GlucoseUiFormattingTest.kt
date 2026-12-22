@@ -98,4 +98,73 @@ class GlucoseUiFormattingTest {
         val millis = (14 * 60 + 5) * 60_000L
         assertEquals("Last updated 2:05 PM", formatLastUpdatedTimestamp(millis, ZoneOffset.UTC))
     }
+
+    @Test
+    fun formatLastSuccessfulPoll_distinguishesHealthyAndUnreachableStates() {
+        val now = 1_700_000_000_000L
+
+        assertEquals(
+            "Updated just now",
+            formatLastSuccessfulPoll(
+                lastSuccessfulPollMillis = now - 20_000L,
+                fallbackUpdatedMillis = null,
+                nowMillis = now,
+                isShareUnreachable = false,
+            ),
+        )
+        assertEquals(
+            "Updated 2 min ago",
+            formatLastSuccessfulPoll(
+                lastSuccessfulPollMillis = now - 2 * 60_000L,
+                fallbackUpdatedMillis = null,
+                nowMillis = now,
+                isShareUnreachable = false,
+            ),
+        )
+        assertEquals(
+            "Updated 5 min ago",
+            formatLastSuccessfulPoll(
+                lastSuccessfulPollMillis = null,
+                fallbackUpdatedMillis = now - 5 * 60_000L,
+                nowMillis = now,
+                isShareUnreachable = false,
+            ),
+        )
+        assertEquals(
+            "Not synced yet",
+            formatLastSuccessfulPoll(
+                lastSuccessfulPollMillis = null,
+                fallbackUpdatedMillis = null,
+                nowMillis = now,
+                isShareUnreachable = false,
+            ),
+        )
+        assertEquals(
+            "Last success 18 min ago",
+            formatLastSuccessfulPoll(
+                lastSuccessfulPollMillis = now - 18 * 60_000L,
+                fallbackUpdatedMillis = now - 10 * 60_000L,
+                nowMillis = now,
+                isShareUnreachable = true,
+            ),
+        )
+        assertEquals(
+            "Last success just now",
+            formatLastSuccessfulPoll(
+                lastSuccessfulPollMillis = now - 10_000L,
+                fallbackUpdatedMillis = null,
+                nowMillis = now,
+                isShareUnreachable = true,
+            ),
+        )
+        assertEquals(
+            "No successful poll yet",
+            formatLastSuccessfulPoll(
+                lastSuccessfulPollMillis = null,
+                fallbackUpdatedMillis = now - 5 * 60_000L,
+                nowMillis = now,
+                isShareUnreachable = true,
+            ),
+        )
+    }
 }

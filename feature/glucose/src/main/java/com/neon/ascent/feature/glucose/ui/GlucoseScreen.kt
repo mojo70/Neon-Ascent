@@ -1,6 +1,7 @@
 package com.neon.ascent.feature.glucose.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -25,6 +27,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SensorsOff
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
@@ -52,6 +55,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
@@ -80,7 +84,7 @@ import com.neon.ascent.feature.glucose.ui.components.AlarmControls
 import com.neon.ascent.feature.glucose.ui.components.GlucoseZone
 import com.neon.ascent.feature.glucose.ui.components.MiniGraph
 import com.neon.ascent.feature.glucose.ui.components.ReadingCard
-import com.neon.ascent.feature.glucose.ui.components.formatLastUpdatedTimestamp
+import com.neon.ascent.feature.glucose.ui.components.formatLastSuccessfulPoll
 import com.neon.ascent.feature.glucose.ui.components.glucoseZoneColor
 import kotlinx.coroutines.delay
 import kotlin.time.Duration.Companion.seconds
@@ -111,6 +115,7 @@ fun GlucoseScreen(
         onStartFollowing = viewModel::startFollowing,
         onStopFollowing = viewModel::stopFollowing,
         onSnooze = viewModel::snooze,
+        onTestAlarm = viewModel::triggerTestAlarm,
         onRefresh = viewModel::refresh,
         onSaveCredentials = viewModel::saveCredentials,
         onDismissError = viewModel::dismissError,
@@ -149,6 +154,7 @@ internal fun GlucoseScreenContent(
         enabled: Boolean?,
     ) -> Unit,
     modifier: Modifier = Modifier,
+    onTestAlarm: () -> Unit = {},
 ) {
     val theme = LocalNeonTheme.current
     var showThresholdDialog by remember { mutableStateOf(false) }
@@ -167,7 +173,10 @@ internal fun GlucoseScreenContent(
         bottomBar = {
             if (!uiState.isLoading) {
                 GlucoseSyncFooterBar(
+                    lastSuccessfulPollMillis = uiState.lastSuccessfulPollMillis,
                     lastUpdatedMillis = uiState.lastUpdatedMillis,
+                    nowMillis = nowMillis,
+                    reliabilityStatus = uiState.reliabilityStatus,
                     isRefreshing = uiState.isRefreshing,
                     onRefresh = onRefresh,
                 )
@@ -190,20 +199,32 @@ internal fun GlucoseScreenContent(
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                uiState.error?.let { error ->
-                    GlucoseErrorBanner(
-                        error = error,
-                        isRefreshing = uiState.isRefreshing,
-                        onConfigureCredentials = { showCredentialsDialog = true },
-                        onRetry = onRefresh,
-                        onDismiss = onDismissError,
-                    )
+                when {
+                    uiState.error != null -> {
+                        GlucoseErrorBanner(
+                            error = uiState.error,
+                            lastSuccessfulPollMillis = uiState.lastSuccessfulPollMillis,
+                            nowMillis = nowMillis,
+                            isRefreshing = uiState.isRefreshing,
+                            onConfigureCredentials = { showCredentialsDialog = true },
+                            onRetry = onRefresh,
+                            onDismiss = onDismissError,
+                        )
+                    }
+
+                    uiState.reliabilityStatus == GlucoseReliabilityStatus.NO_SENSOR_DATA -> {
+                        SensorNoDataBanner(
+                            lastSuccessfulPollMillis = uiState.lastSuccessfulPollMillis,
+                            nowMillis = nowMillis,
+                        )
+                    }
                 }
 
                 ReadingCard(
                     reading = uiState.latest,
                     rule = uiState.rule,
                     nowMillis = nowMillis,
+                    reliabilityStatus = uiState.reliabilityStatus,
                 )
 
                 MiniGraph(
@@ -216,9 +237,12 @@ internal fun GlucoseScreenContent(
                     alarmDecision = uiState.alarmDecision,
                     isFollowing = uiState.isFollowing,
                     alarmsEnabled = uiState.rule.enabled,
+                    hasCredentials = uiState.hasCredentials,
                     onStartFollowing = onStartFollowing,
                     onStopFollowing = { showStopConfirmDialog = true },
                     onSnooze = onSnooze,
+                    onConfigureCredentials = { showCredentialsDialog = true },
+                    onTestAlarm = onTestAlarm,
                 )
 
                 ThresholdSummaryCard(
@@ -377,6 +401,8 @@ private fun GlucoseLoadingState(
 @Composable
 private fun GlucoseErrorBanner(
     error: GlucoseError,
+    lastSuccessfulPollMillis: Long?,
+    nowMillis: Long,
     isRefreshing: Boolean,
     onConfigureCredentials: () -> Unit,
     onRetry: () -> Unit,
@@ -394,18 +420,31 @@ private fun GlucoseErrorBanner(
     val title = when (error) {
         GlucoseError.CredentialsMissing -> "CREDENTIALS MISSING"
         is GlucoseError.AuthenticationFailed -> "DEXCOM LOGIN FAILED"
-        is GlucoseError.ShareUnreachable -> "SHARE UNREACHABLE"
+        is GlucoseError.ShareUnreachable -> "CANNOT REACH SHARE"
     }
 
     val body = when (error) {
         GlucoseError.CredentialsMissing ->
-            "Add your Dexcom Share publisher credentials to start receiving glucose readings."
+            "Add your Dexcom Share publisher credentials to enable live glucose monitoring."
 
         is GlucoseError.AuthenticationFailed ->
             "Dexcom Share rejected the saved login. Update credentials and try again."
 
-        is GlucoseError.ShareUnreachable ->
-            "Unable to reach Dexcom Share right now. Check connectivity or retry."
+        is GlucoseError.ShareUnreachable -> {
+            val base = error.detail?.takeIf { it.isNotBlank() }
+                ?: "Unable to reach Dexcom Share right now. Check connectivity or retry."
+            if (lastSuccessfulPollMillis != null) {
+                val lastSuccess = formatLastSuccessfulPoll(
+                    lastSuccessfulPollMillis = lastSuccessfulPollMillis,
+                    fallbackUpdatedMillis = null,
+                    nowMillis = nowMillis,
+                    isShareUnreachable = true,
+                )
+                "$base ($lastSuccess)"
+            } else {
+                base
+            }
+        }
     }
 
     val icon = when (error) {
@@ -537,13 +576,96 @@ private fun GlucoseErrorBanner(
 }
 
 @Composable
+private fun SensorNoDataBanner(
+    lastSuccessfulPollMillis: Long?,
+    nowMillis: Long,
+) {
+    val theme = LocalNeonTheme.current
+    val tintColor = glucoseZoneColor(GlucoseZone.NEAR_THRESHOLD, theme)
+    val pollSuffix = lastSuccessfulPollMillis?.let { ts ->
+        val pollText = formatLastSuccessfulPoll(
+            lastSuccessfulPollMillis = ts,
+            fallbackUpdatedMillis = null,
+            nowMillis = nowMillis,
+            isShareUnreachable = false,
+        )
+        " Share reachable ($pollText)."
+    }.orEmpty()
+    val body = "No recent glucose readings from transmitter.$pollSuffix"
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics {
+                liveRegion = LiveRegionMode.Polite
+                contentDescription = "No data from sensor. $body"
+            },
+        color = tintColor.copy(alpha = 0.10f),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, tintColor.copy(alpha = 0.50f)),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Icon(
+                imageVector = Icons.Default.SensorsOff,
+                contentDescription = null,
+                tint = tintColor,
+                modifier = Modifier
+                    .padding(top = 1.dp)
+                    .size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Column {
+                Text(
+                    text = "NO DATA FROM SENSOR",
+                    color = tintColor,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    letterSpacing = 0.8.sp,
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = body,
+                    color = theme.ink.copy(alpha = 0.85f),
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun GlucoseSyncFooterBar(
+    lastSuccessfulPollMillis: Long?,
     lastUpdatedMillis: Long?,
+    nowMillis: Long,
+    reliabilityStatus: GlucoseReliabilityStatus,
     isRefreshing: Boolean,
     onRefresh: () -> Unit,
 ) {
     val theme = LocalNeonTheme.current
-    val timestampLabel = formatLastUpdatedTimestamp(lastUpdatedMillis)
+    val isShareUnreachable = reliabilityStatus == GlucoseReliabilityStatus.SHARE_UNREACHABLE
+    val pollLabel = formatLastSuccessfulPoll(
+        lastSuccessfulPollMillis = lastSuccessfulPollMillis,
+        fallbackUpdatedMillis = lastUpdatedMillis,
+        nowMillis = nowMillis,
+        isShareUnreachable = isShareUnreachable,
+    )
+    val dotColor = when (reliabilityStatus) {
+        GlucoseReliabilityStatus.HEALTHY -> glucoseZoneColor(GlucoseZone.IN_RANGE, theme)
+        GlucoseReliabilityStatus.NO_SENSOR_DATA,
+        GlucoseReliabilityStatus.CREDENTIALS_REQUIRED,
+        -> glucoseZoneColor(GlucoseZone.NEAR_THRESHOLD, theme)
+
+        GlucoseReliabilityStatus.SHARE_UNREACHABLE ->
+            glucoseZoneColor(GlucoseZone.OUT_OF_RANGE, theme)
+    }
 
     Surface(
         color = theme.surface,
@@ -558,15 +680,27 @@ private fun GlucoseSyncFooterBar(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = timestampLabel,
-                    color = theme.inkMuted,
-                    fontSize = 12.sp,
-                    fontFamily = FontFamily.Monospace,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.weight(1f),
-                )
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(dotColor),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = pollLabel,
+                        color = if (isShareUnreachable) dotColor else theme.inkMuted,
+                        fontSize = 12.sp,
+                        fontWeight = if (isShareUnreachable) FontWeight.SemiBold else FontWeight.Normal,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
 
                 Spacer(modifier = Modifier.width(12.dp))
 
@@ -1213,6 +1347,9 @@ private fun GlucoseScreenCredentialsMissingPreview() {
                 isLoading = false,
                 error = GlucoseError.CredentialsMissing,
                 lastUpdatedMillis = null,
+                lastSuccessfulPollMillis = null,
+                hasCredentials = false,
+                reliabilityStatus = GlucoseReliabilityStatus.CREDENTIALS_REQUIRED,
             ),
             nowMillis = 1_700_000_000_000L,
             onBack = {},
@@ -1227,13 +1364,50 @@ private fun GlucoseScreenCredentialsMissingPreview() {
     }
 }
 
-@Preview(name = "GlucoseScreen — Active Low + Share Unreachable (Cyber)", showSystemUi = true)
+@Preview(name = "GlucoseScreen — No Data From Sensor (Cyber)", showSystemUi = true)
+@Composable
+private fun GlucoseScreenNoSensorDataPreview() {
+    val now = 1_700_000_000_000L
+    CompositionLocalProvider(LocalNeonTheme provides NeonThemeData.cyber()) {
+        GlucoseScreenContent(
+            uiState = GlucoseUiState(
+                latest = null,
+                history = emptyList(),
+                alarmDecision = AlarmDecision(
+                    state = AlarmState.Active(reason = AlarmReason.NO_DATA, since = now - 60_000L),
+                    shouldNotify = true,
+                    message = "No glucose data available",
+                    notificationPriority = NotificationPriority.NORMAL,
+                ),
+                isFollowing = true,
+                rule = AlarmRule(),
+                isLoading = false,
+                error = null,
+                lastUpdatedMillis = now - 2 * 60_000L,
+                lastSuccessfulPollMillis = now - 2 * 60_000L,
+                hasCredentials = true,
+                reliabilityStatus = GlucoseReliabilityStatus.NO_SENSOR_DATA,
+            ),
+            nowMillis = now,
+            onBack = {},
+            onStartFollowing = {},
+            onStopFollowing = {},
+            onSnooze = {},
+            onRefresh = {},
+            onSaveCredentials = { _, _ -> },
+            onDismissError = {},
+            onUpdateThresholds = { _, _, _, _, _ -> },
+        )
+    }
+}
+
+@Preview(name = "GlucoseScreen — Active Low + Cannot Reach Share (Cyber)", showSystemUi = true)
 @Composable
 private fun GlucoseScreenActiveErrorPreview() {
     val now = 1_700_000_000_000L
     val sampleValues = listOf(128, 122, 115, 108, 99, 91, 83, 76, 68, 64)
     val history = sampleValues.mapIndexed { index, value ->
-        val minutesAgo = (sampleValues.lastIndex - index) * 30L + 2L
+        val minutesAgo = (sampleValues.lastIndex - index) * 30L + 18L
         GlucoseReading(
             value = value,
             timestamp = now - (minutesAgo * 60_000L),
@@ -1255,8 +1429,11 @@ private fun GlucoseScreenActiveErrorPreview() {
                 isFollowing = true,
                 rule = AlarmRule(),
                 isLoading = false,
-                error = GlucoseError.ShareUnreachable("Network timeout"),
+                error = GlucoseError.ShareUnreachable("Dexcom Share request timed out"),
                 lastUpdatedMillis = history.first().timestamp,
+                lastSuccessfulPollMillis = now - 18 * 60_000L,
+                hasCredentials = true,
+                reliabilityStatus = GlucoseReliabilityStatus.SHARE_UNREACHABLE,
             ),
             nowMillis = now,
             onBack = {},
@@ -1277,7 +1454,7 @@ private fun GlucoseScreenStevePreview() {
     val now = 1_700_000_000_000L
     val sampleValues = listOf(102, 108, 118, 130, 126, 119, 114, 112)
     val history = sampleValues.mapIndexed { index, value ->
-        val minutesAgo = (sampleValues.lastIndex - index) * 35L + 1L
+        val minutesAgo = (sampleValues.lastIndex - index) * 35L + 2L
         GlucoseReading(
             value = value,
             timestamp = now - (minutesAgo * 60_000L),
@@ -1298,7 +1475,10 @@ private fun GlucoseScreenStevePreview() {
                 isFollowing = true,
                 rule = AlarmRule(),
                 isLoading = false,
-                lastUpdatedMillis = now - 60_000L,
+                lastUpdatedMillis = now - 2 * 60_000L,
+                lastSuccessfulPollMillis = now - 2 * 60_000L,
+                hasCredentials = true,
+                reliabilityStatus = GlucoseReliabilityStatus.HEALTHY,
             ),
             nowMillis = now,
             onBack = {},

@@ -51,6 +51,9 @@ class MainActivity : FragmentActivity() {
     @Inject
     lateinit var importLegacyQuestsUseCase: ImportLegacyQuestsUseCase
 
+    @Inject
+    lateinit var followerController: com.neon.ascent.follower.FollowerController
+
     private val notificationViewModel: NotificationPermissionViewModel by viewModels()
 
     // ActivityResultLauncher for POST_NOTIFICATIONS permission
@@ -149,6 +152,17 @@ class MainActivity : FragmentActivity() {
     fun requestNotificationPermission() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             requestPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        lifecycleScope.launch {
+            try {
+                followerController.recheckBatteryOptimizationIfEnabled(this@MainActivity)
+            } catch (e: Exception) {
+                Log.w("MainActivity", "Failed to re-check battery optimization status", e)
+            }
         }
     }
 

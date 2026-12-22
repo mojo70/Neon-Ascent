@@ -642,6 +642,7 @@ class FullDataBackupRepositoryImplTest {
         override fun biohackingProtocolDao(): com.neon.ascent.core.data.local.dao.BiohackingProtocolDao = throw NotImplementedError()
         override fun sanctuaryDao(): com.neon.ascent.core.data.local.dao.SanctuaryDao = throw NotImplementedError()
         override fun neonChargeLabelDao(): NeonChargeLabelDao = fakeNeonChargeLabelDao
+        override fun glucoseDao(): com.neon.ascent.core.data.glucose.GlucoseDao = throw NotImplementedError()
     }
 
     private class TestAppDatabase : AppDatabase() {

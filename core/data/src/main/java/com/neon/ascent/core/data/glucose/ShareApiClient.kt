@@ -4,6 +4,7 @@ import android.util.Log
 import com.neon.ascent.core.domain.glucose.GlucoseReading
 import com.neon.ascent.core.domain.glucose.Trend
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
@@ -17,11 +18,14 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * Typed failures emitted by [ShareApiClient] so callers can distinguish
@@ -53,10 +57,12 @@ sealed class ShareApiException(
         message: String
     ) : ShareApiException(message)
 
-    /** Network/transport I/O failure. */
+    /** Network/transport I/O or timeout failure. */
     class NetworkException(
         message: String,
-        cause: Throwable? = null
+        cause: Throwable? = null,
+        val isTimeout: Boolean = false,
+        internal val isRetryable: Boolean = true
     ) : ShareApiException(message, cause)
 
     /** Response body could not be decoded as expected JSON. */
@@ -69,20 +75,29 @@ sealed class ShareApiException(
 /**
  * HTTP client for the unofficial Dexcom Share follower API.
  *
- * Uses a dedicated [OkHttpClient] with no body logging so credentials and session IDs
- * are never emitted to logcat.
+ * Hardened against transient network failures and session expiry:
+ * - Retries transient network/5xx errors up to [retryBackoffMillis] attempts with short backoff.
+ * - Optionally re-authenticates once and retries on 401/session-invalid responses.
+ * - Uses a dedicated [OkHttpClient] with strict timeouts and no body/URL logging so credentials
+ *   and session IDs are never emitted to logcat.
  */
 @Singleton
 class ShareApiClient internal constructor(
     private val httpClient: OkHttpClient,
     private val baseUrl: String = ShareConstants.US_BASE_URL,
-    private val json: Json = defaultJson
+    private val json: Json = defaultJson,
+    private val retryBackoffMillis: List<Long> = DEFAULT_RETRY_BACKOFF_MILLIS,
+    private val delayMillis: suspend (Long) -> Unit = { delay(it.milliseconds) },
+    private val logger: (level: Int, message: String) -> Unit = defaultLogger
 ) {
     @Inject
     constructor() : this(
         httpClient = defaultHttpClient(),
         baseUrl = ShareConstants.US_BASE_URL,
-        json = defaultJson
+        json = defaultJson,
+        retryBackoffMillis = DEFAULT_RETRY_BACKOFF_MILLIS,
+        delayMillis = { delay(it.milliseconds) },
+        logger = defaultLogger
     )
 
     /**
@@ -171,13 +186,58 @@ class ShareApiClient internal constructor(
     /**
      * Fetches the latest publisher glucose readings for an active [sessionId].
      *
-     * On 401/403 or Dexcom session fault responses (`SessionIdNotFound`, `SessionNotValid`),
-     * returns `Result.failure(ShareApiException.SessionExpiredException)` so callers can re-auth.
+     * On 401/403 or Dexcom session fault responses (`SessionIdNotFound`, `SessionNotValid`):
+     * - If [reauthenticate] is provided, invokes it once to obtain a fresh session ID and retries
+     *   the readings request once (never looping if the retry also fails with session expiry).
+     * - Otherwise returns `Result.failure(ShareApiException.SessionExpiredException)`.
      */
     suspend fun getLatestReadings(
         sessionId: String,
         minutes: Int = 60,
-        maxCount: Int = 10
+        maxCount: Int = 10,
+        reauthenticate: (suspend () -> Result<String>)? = null
+    ): Result<List<GlucoseReading>> {
+        val initialResult = fetchLatestReadingsOnce(
+            sessionId = sessionId,
+            minutes = minutes,
+            maxCount = maxCount
+        )
+        if (initialResult.isSuccess || reauthenticate == null) {
+            return initialResult
+        }
+
+        val error = initialResult.exceptionOrNull()
+        if (error !is ShareApiException.SessionExpiredException) {
+            return initialResult
+        }
+
+        logWarn("Dexcom Share session invalid or expired; re-authenticating once")
+        val freshSessionId = try {
+            reauthenticate().getOrElse { authError ->
+                return Result.failure(authError)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logWarn("Dexcom Share re-authentication failed unexpectedly (${e.javaClass.simpleName})")
+            return Result.failure(
+                ShareApiException.AuthenticationException(
+                    message = "Failed to re-authenticate with Dexcom Share"
+                )
+            )
+        }
+
+        return fetchLatestReadingsOnce(
+            sessionId = freshSessionId,
+            minutes = minutes,
+            maxCount = maxCount
+        )
+    }
+
+    private suspend fun fetchLatestReadingsOnce(
+        sessionId: String,
+        minutes: Int,
+        maxCount: Int
     ): Result<List<GlucoseReading>> {
         if (!isValidGuid(sessionId)) {
             return Result.failure(
@@ -232,6 +292,35 @@ class ShareApiClient internal constructor(
         isAuthEndpoint: Boolean,
         parseSuccess: (String) -> T
     ): Result<T> {
+        val maxAttempts = 1 + retryBackoffMillis.size
+        var attempt = 0
+
+        while (true) {
+            attempt++
+            val result = executeSingleAttempt(request, isAuthEndpoint, parseSuccess)
+            if (result.isSuccess) {
+                return result
+            }
+
+            val error = result.exceptionOrNull()
+            if (attempt >= maxAttempts || !isTransientFailure(error)) {
+                return result
+            }
+
+            val backoffMs = retryBackoffMillis[attempt - 1].coerceAtLeast(0L)
+            logWarn(
+                "Transient Dexcom Share failure (${error?.javaClass?.simpleName}); " +
+                    "retrying attempt ${attempt + 1}/$maxAttempts after ${backoffMs}ms"
+            )
+            delayMillis(backoffMs)
+        }
+    }
+
+    private suspend fun <T> executeSingleAttempt(
+        request: Request,
+        isAuthEndpoint: Boolean,
+        parseSuccess: (String) -> T
+    ): Result<T> {
         return try {
             val httpResult = httpClient.newCall(request).awaitResponse()
             if (!httpResult.isSuccessful) {
@@ -248,15 +337,52 @@ class ShareApiClient internal constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: ShareApiException) {
-            logWarn("Dexcom Share API failure: ${e.message}")
+            logWarn("Dexcom Share API failure (${e::class.simpleName}): ${sanitizeSensitiveText(e.message.orEmpty())}")
             Result.failure(e)
         } catch (e: IOException) {
-            logWarn("Dexcom Share network error: ${e.javaClass.simpleName}")
-            Result.failure(ShareApiException.NetworkException("Network error contacting Dexcom Share", e))
+            val isTimeout = isTimeoutException(e)
+            logWarn("Dexcom Share network error (${e.javaClass.simpleName}, timeout=$isTimeout)")
+            val message = if (isTimeout) {
+                "Dexcom Share request timed out"
+            } else {
+                "Network error contacting Dexcom Share (${e.javaClass.simpleName})"
+            }
+            Result.failure(
+                ShareApiException.NetworkException(
+                    message = message,
+                    cause = e,
+                    isTimeout = isTimeout,
+                    isRetryable = true
+                )
+            )
         } catch (e: Exception) {
-            logError("Unexpected error communicating with Dexcom Share", e)
-            Result.failure(ShareApiException.NetworkException("Unexpected Dexcom Share error", e))
+            // Never log raw exception message or stack trace here in case URL/session params are embedded.
+            logError("Unexpected error communicating with Dexcom Share (${e.javaClass.simpleName})")
+            Result.failure(
+                ShareApiException.NetworkException(
+                    message = "Unexpected Dexcom Share error (${e.javaClass.simpleName})",
+                    cause = null,
+                    isTimeout = false,
+                    isRetryable = false
+                )
+            )
         }
+    }
+
+    private fun isTransientFailure(error: Throwable?): Boolean = when (error) {
+        is ShareApiException.NetworkException -> error.isRetryable
+        is ShareApiException.HttpErrorException ->
+            error.httpCode == 408 || error.httpCode == 429 || error.httpCode in 500..599
+        else -> false
+    }
+
+    private fun isTimeoutException(e: IOException): Boolean {
+        if (e is SocketTimeoutException) return true
+        if (e is InterruptedIOException) {
+            val msg = e.message
+            return msg == null || msg.contains("timeout", ignoreCase = true)
+        }
+        return false
     }
 
     private fun mapHttpFailure(
@@ -273,8 +399,9 @@ class ShareApiClient internal constructor(
         }.getOrNull()
 
         val errorCode = errorPayload?.code
-        val errorMessage = errorPayload?.message?.takeIf { it.isNotBlank() }
+        val rawErrorMessage = errorPayload?.message?.takeIf { it.isNotBlank() }
             ?: "HTTP $httpCode from Dexcom Share"
+        val errorMessage = sanitizeSensitiveText(rawErrorMessage)
 
         val normalizedCode = errorCode?.trim()?.lowercase()
 
@@ -396,15 +523,15 @@ class ShareApiClient internal constructor(
     )
 
     private fun logDebug(message: String) {
-        runCatching { Log.d(TAG, message) }
+        logger(Log.DEBUG, sanitizeSensitiveText(message))
     }
 
     private fun logWarn(message: String) {
-        runCatching { Log.w(TAG, message) }
+        logger(Log.WARN, sanitizeSensitiveText(message))
     }
 
-    private fun logError(message: String, throwable: Throwable) {
-        runCatching { Log.e(TAG, message, throwable) }
+    private fun logError(message: String) {
+        logger(Log.ERROR, sanitizeSensitiveText(message))
     }
 
     companion object {
@@ -413,19 +540,38 @@ class ShareApiClient internal constructor(
         private const val USER_AGENT = "Dexcom Share/3.0.2.11 CFNetwork/711.2.23 Darwin/14.0.0"
         private const val NULL_UUID = "00000000-0000-0000-0000-000000000000"
 
+        internal val DEFAULT_RETRY_BACKOFF_MILLIS: List<Long> = listOf(500L, 1_500L)
+
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val DEXCOM_DATE_REGEX = Regex("""^/?Date\((-?\d+)(?:[+-]\d{4})?\)/?$""")
+        private val SESSION_PARAM_REGEX = Regex("""(?i)(sessionId\s*=\s*)[^&\s"']+""")
+        private val PASSWORD_FIELD_REGEX = Regex("""(?i)("?password"?\s*[:=]\s*"?)[^"&,\s}]+("?)""")
+        private val ACCOUNT_NAME_FIELD_REGEX = Regex("""(?i)("?accountName"?\s*[:=]\s*"?)[^"&,\s}]+("?)""")
+        private val GUID_REGEX = Regex("""(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b""")
 
         private val SESSION_ERROR_CODES = setOf(
             "sessionidnotfound",
-            "sessionnotvalid"
+            "sessionnotvalid",
+            "sessionexpired"
         )
 
         private val AUTH_ERROR_CODES = setOf(
             "accountpasswordinvalid",
             "accountlocked",
+            "accountidnotfound",
             "invalidargument"
         )
+
+        private val defaultLogger: (Int, String) -> Unit = { level, message ->
+            runCatching {
+                when (level) {
+                    Log.DEBUG -> Log.d(TAG, message)
+                    Log.WARN -> Log.w(TAG, message)
+                    Log.ERROR -> Log.e(TAG, message)
+                    else -> Log.i(TAG, message)
+                }
+            }
+        }
 
         internal val defaultJson: Json = Json {
             ignoreUnknownKeys = true
@@ -438,12 +584,26 @@ class ShareApiClient internal constructor(
                 .connectTimeout(15, TimeUnit.SECONDS)
                 .readTimeout(15, TimeUnit.SECONDS)
                 .writeTimeout(15, TimeUnit.SECONDS)
+                .callTimeout(30, TimeUnit.SECONDS)
                 .retryOnConnectionFailure(true)
                 .build()
 
         private fun isValidGuid(value: String?): Boolean {
             val trimmed = value?.trim() ?: return false
             return trimmed.isNotEmpty() && trimmed != NULL_UUID
+        }
+
+        /**
+         * Strips session IDs, account GUIDs, and credential fields from text before logging or
+         * surfacing server fault messages.
+         */
+        internal fun sanitizeSensitiveText(text: String): String {
+            if (text.isEmpty()) return text
+            return text
+                .replace(SESSION_PARAM_REGEX, "$1***")
+                .replace(PASSWORD_FIELD_REGEX, "$1***$2")
+                .replace(ACCOUNT_NAME_FIELD_REGEX, "$1***$2")
+                .replace(GUID_REGEX, "[REDACTED_ID]")
         }
 
         /**

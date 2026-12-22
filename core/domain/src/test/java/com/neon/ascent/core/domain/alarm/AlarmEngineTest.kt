@@ -1,8 +1,11 @@
 package com.neon.ascent.core.domain.alarm
 
 import com.neon.ascent.core.domain.glucose.GlucoseReading
+import com.neon.ascent.core.domain.glucose.GlucoseRefreshResult
 import com.neon.ascent.core.domain.glucose.GlucoseRepository
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -363,8 +366,9 @@ class AlarmEngineTest {
     private class FakeGlucoseRepository(
         private val latest: GlucoseReading?,
     ) : GlucoseRepository {
+        override val lastSuccessfulPoll: StateFlow<Long?> = MutableStateFlow(null)
         override fun observeLatest(): Flow<GlucoseReading?> = flowOf(latest)
-        override suspend fun refresh(): Result<Unit> = Result.success(Unit)
+        override suspend fun refresh(): GlucoseRefreshResult = GlucoseRefreshResult.NoNewData(BASE_NOW)
         override suspend fun getHistory(hours: Int): List<GlucoseReading> = emptyList()
     }
 

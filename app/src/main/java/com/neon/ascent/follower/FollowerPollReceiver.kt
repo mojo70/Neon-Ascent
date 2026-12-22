@@ -10,8 +10,8 @@ import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 
 /**
- * Receives exact alarm ticks from [ExactAlarmScheduler], reschedules the next tick,
- * and wakes the follower foreground service to perform a glucose poll and alarm evaluation.
+ * Receives exact alarm ticks from [ExactAlarmScheduler], immediately reschedules the next tick,
+ * and wakes [FollowerService] to perform a glucose poll and alarm evaluation.
  */
 @AndroidEntryPoint
 class FollowerPollReceiver : BroadcastReceiver() {
@@ -20,25 +20,11 @@ class FollowerPollReceiver : BroadcastReceiver() {
     lateinit var exactAlarmScheduler: ExactAlarmScheduler
 
     override fun onReceive(context: Context, intent: Intent) {
-        when (intent.action) {
-            ExactAlarmScheduler.ACTION_POLL_TICK -> {
-                if (!exactAlarmScheduler.isScheduled()) {
-                    Log.d(TAG, "Ignoring poll tick because scheduler is stopped")
-                    return
-                }
-
-                // Reschedule first so the cadence survives even if service wake fails.
-                exactAlarmScheduler.scheduleNext()
-                wakeFollowerService(context)
-            }
-
-            AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED -> {
-                if (exactAlarmScheduler.isScheduled()) {
-                    Log.i(TAG, "Exact alarm permission changed; refreshing follower schedule")
-                    exactAlarmScheduler.scheduleNext()
-                }
-            }
-        }
+        handlePollBroadcast(
+            action = intent.action,
+            scheduler = exactAlarmScheduler,
+            onWakeService = { wakeFollowerService(context) },
+        )
     }
 
     private fun wakeFollowerService(context: Context) {
@@ -54,7 +40,33 @@ class FollowerPollReceiver : BroadcastReceiver() {
         }
     }
 
-    private companion object {
-        const val TAG = "FollowerPollReceiver"
+    internal companion object {
+        private const val TAG = "FollowerPollReceiver"
+
+        fun handlePollBroadcast(
+            action: String?,
+            scheduler: ExactAlarmScheduler,
+            onWakeService: () -> Unit,
+        ) {
+            when (action) {
+                ExactAlarmScheduler.ACTION_POLL_TICK -> {
+                    if (!scheduler.isScheduled()) {
+                        runCatching { Log.d(TAG, "Ignoring poll tick because scheduler is stopped") }
+                        return
+                    }
+
+                    // Reschedule first so the Doze cadence survives even if service wake fails.
+                    scheduler.scheduleNext()
+                    onWakeService()
+                }
+
+                AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED -> {
+                    if (scheduler.isScheduled()) {
+                        runCatching { Log.i(TAG, "Exact alarm permission changed; refreshing follower schedule") }
+                        scheduler.scheduleNext()
+                    }
+                }
+            }
+        }
     }
 }

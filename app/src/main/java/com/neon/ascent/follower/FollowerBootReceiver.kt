@@ -13,8 +13,8 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 /**
- * Restarts [FollowerService] after device reboot (or app update) when the persisted
- * [FollowerPreferencesDataStore.glucoseFollowerEnabled] flag indicates monitoring should be active.
+ * Restarts [FollowerService] and [ExactAlarmScheduler] after device reboot (or app update)
+ * when the persisted [FollowerPreferencesDataStore.glucoseFollowerEnabled] flag is `true`.
  */
 @AndroidEntryPoint
 class FollowerBootReceiver : BroadcastReceiver() {
@@ -33,19 +33,25 @@ class FollowerBootReceiver : BroadcastReceiver() {
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 val shouldRun = followerPreferencesDataStore.glucoseFollowerEnabled.first()
-                if (shouldRun) {
-                    Log.i(TAG, "Restarting FollowerService after $action")
-                    exactAlarmScheduler.start()
-                    try {
-                        FollowerService.start(context)
-                    } catch (e: IllegalStateException) {
-                        Log.e(TAG, "Unable to start FollowerService directly on boot", e)
-                    } catch (e: SecurityException) {
-                        Log.e(TAG, "Missing permission to start FollowerService on boot", e)
-                    }
-                } else {
-                    Log.d(TAG, "Skipping FollowerService restart after $action (not enabled)")
-                }
+                handleBootDecision(
+                    action = action,
+                    shouldRun = shouldRun,
+                    onRestart = {
+                        Log.i(TAG, "Restarting FollowerService and ExactAlarmScheduler after $action")
+                        exactAlarmScheduler.start()
+                        try {
+                            FollowerService.start(context)
+                        } catch (e: IllegalStateException) {
+                            Log.e(TAG, "Unable to start FollowerService directly on boot", e)
+                        } catch (e: SecurityException) {
+                            Log.e(TAG, "Missing permission to start FollowerService on boot", e)
+                        }
+                    },
+                    onSkip = {
+                        Log.d(TAG, "Skipping FollowerService restart after $action (not enabled)")
+                        exactAlarmScheduler.stop()
+                    },
+                )
             } catch (e: Throwable) {
                 Log.e(TAG, "Failed to check follower state on $action", e)
             } finally {
@@ -54,8 +60,8 @@ class FollowerBootReceiver : BroadcastReceiver() {
         }
     }
 
-    private companion object {
-        const val TAG = "FollowerBootReceiver"
+    internal companion object {
+        private const val TAG = "FollowerBootReceiver"
         const val ACTION_QUICKBOOT_POWERON = "android.intent.action.QUICKBOOT_POWERON"
         const val ACTION_HTC_QUICKBOOT_POWERON = "com.htc.intent.action.QUICKBOOT_POWERON"
 
@@ -65,5 +71,20 @@ class FollowerBootReceiver : BroadcastReceiver() {
             ACTION_HTC_QUICKBOOT_POWERON,
             Intent.ACTION_MY_PACKAGE_REPLACED,
         )
+
+        fun handleBootDecision(
+            action: String?,
+            shouldRun: Boolean,
+            onRestart: () -> Unit,
+            onSkip: () -> Unit,
+        ): Boolean {
+            if (action == null || action !in SUPPORTED_ACTIONS) return false
+            if (shouldRun) {
+                onRestart()
+                return true
+            }
+            onSkip()
+            return false
+        }
     }
 }

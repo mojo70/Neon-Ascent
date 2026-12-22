@@ -19,6 +19,24 @@ sealed interface GlucoseError {
 }
 
 /**
+ * High-level reliability state so the UI can cleanly distinguish missing credentials,
+ * Share connectivity failures ("Cannot reach Share"), and sensor dropouts ("No data from sensor").
+ */
+enum class GlucoseReliabilityStatus {
+    /** Credentials are set, Share is reachable, and a fresh sensor reading is available. */
+    HEALTHY,
+
+    /** Share is reachable, but no recent reading has arrived from the sensor/transmitter. */
+    NO_SENSOR_DATA,
+
+    /** Cannot reach Dexcom Share servers or authentication with Share failed. */
+    SHARE_UNREACHABLE,
+
+    /** Dexcom Share credentials have not been configured yet. */
+    CREDENTIALS_REQUIRED,
+}
+
+/**
  * Immutable UI state for the Glucose monitoring feature.
  */
 data class GlucoseUiState(
@@ -31,4 +49,7 @@ data class GlucoseUiState(
     val isRefreshing: Boolean = false,
     val error: GlucoseError? = null,
     val lastUpdatedMillis: Long? = null,
+    val lastSuccessfulPollMillis: Long? = null,
+    val hasCredentials: Boolean = true,
+    val reliabilityStatus: GlucoseReliabilityStatus = GlucoseReliabilityStatus.HEALTHY,
 )

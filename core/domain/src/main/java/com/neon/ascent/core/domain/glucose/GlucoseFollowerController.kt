@@ -20,4 +20,10 @@ interface GlucoseFollowerController {
      * Snoozes the currently active alarm in the background service for [minutes] minutes.
      */
     suspend fun snoozeAlarm(minutes: Int, reason: AlarmReason? = null)
+
+    /**
+     * Forces a high-priority test alarm notification through the background service
+     * even without live glucose data.
+     */
+    suspend fun triggerTestAlarm(reason: AlarmReason = AlarmReason.URGENT_LOW)
 }
