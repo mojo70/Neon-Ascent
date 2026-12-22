@@ -6,10 +6,14 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.neon.ascent.core.data.glucose.GlucoseSourceProvenanceStore
+import com.neon.ascent.core.data.glucose.PersistedGlucoseSourceProvenance
 import com.neon.ascent.core.domain.alarm.AlarmRule
 import com.neon.ascent.core.domain.glucose.GlucoseAlarmPreferences
+import com.neon.ascent.core.domain.glucose.GlucoseDataSource
 import com.neon.ascent.core.domain.glucose.NightscoutFallbackPreferences
 import com.neon.ascent.core.domain.glucose.NightscoutFallbackSettings
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -23,13 +27,13 @@ private val Context.followerDataStore: DataStore<Preferences> by preferencesData
 )
 
 /**
- * Persists Dexcom follower runtime state, alarm rule configuration, and non-secret Nightscout
- * fallback preferences in Preferences DataStore.
+ * Persists Dexcom follower runtime state, alarm rule configuration, non-secret Nightscout
+ * fallback preferences, and lightweight reading source provenance in Preferences DataStore.
  */
 @Singleton
 class FollowerPreferencesDataStore @Inject constructor(
     @param:ApplicationContext private val context: Context,
-) : GlucoseAlarmPreferences, NightscoutFallbackPreferences {
+) : GlucoseAlarmPreferences, NightscoutFallbackPreferences, GlucoseSourceProvenanceStore {
     private object Keys {
         val GLUCOSE_FOLLOWER_ENABLED = booleanPreferencesKey("glucose_follower_enabled")
         val HIGH_THRESHOLD = intPreferencesKey("alarm_high_threshold")
@@ -41,6 +45,10 @@ class FollowerPreferencesDataStore @Inject constructor(
         val NIGHTSCOUT_FALLBACK_ENABLED = booleanPreferencesKey("nightscout_fallback_enabled")
         val NIGHTSCOUT_BASE_URL = stringPreferencesKey("nightscout_base_url")
         val NIGHTSCOUT_STALE_THRESHOLD_MINUTES = intPreferencesKey("nightscout_stale_threshold_minutes")
+        val NIGHTSCOUT_TOKEN_REENTRY_PENDING = booleanPreferencesKey("nightscout_token_reentry_pending")
+        val LAST_ACTIVE_SOURCE = stringPreferencesKey("glucose_last_active_source")
+        val LAST_NIGHTSCOUT_READING_TIMESTAMP =
+            longPreferencesKey("glucose_last_nightscout_reading_timestamp")
     }
 
     private val dataStore = context.followerDataStore
@@ -85,6 +93,22 @@ class FollowerPreferencesDataStore @Inject constructor(
         )
     }
 
+    /** Emits `true` when a backup/P2P restore imported a Nightscout URL whose secret may need re-entry. */
+    override val nightscoutTokenReentryPending: Flow<Boolean> = dataStore.data.map { prefs ->
+        prefs[Keys.NIGHTSCOUT_TOKEN_REENTRY_PENDING] ?: false
+    }
+
+    /** Emits the persisted source provenance for the latest glucose reading across process restarts. */
+    override val provenance: Flow<PersistedGlucoseSourceProvenance> = dataStore.data.map { prefs ->
+        val source = prefs[Keys.LAST_ACTIVE_SOURCE]?.let { raw ->
+            GlucoseDataSource.entries.firstOrNull { it.name == raw }
+        }
+        PersistedGlucoseSourceProvenance(
+            activeSource = source,
+            lastNightscoutReadingTimestamp = prefs[Keys.LAST_NIGHTSCOUT_READING_TIMESTAMP],
+        )
+    }
+
     suspend fun setGlucoseFollowerEnabled(enabled: Boolean) {
         dataStore.edit { prefs ->
             prefs[Keys.GLUCOSE_FOLLOWER_ENABLED] = enabled
@@ -114,6 +138,29 @@ class FollowerPreferencesDataStore @Inject constructor(
             prefs[Keys.NIGHTSCOUT_FALLBACK_ENABLED] = settings.enabled && cleanUrl.isNotBlank()
             prefs[Keys.NIGHTSCOUT_BASE_URL] = cleanUrl
             prefs[Keys.NIGHTSCOUT_STALE_THRESHOLD_MINUTES] = clampedThreshold
+            if (cleanUrl.isBlank()) {
+                prefs[Keys.NIGHTSCOUT_TOKEN_REENTRY_PENDING] = false
+            }
+        }
+    }
+
+    override suspend fun setNightscoutTokenReentryPending(pending: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[Keys.NIGHTSCOUT_TOKEN_REENTRY_PENDING] = pending
+        }
+    }
+
+    override suspend fun update(
+        activeSource: GlucoseDataSource,
+        lastNightscoutReadingTimestamp: Long?,
+    ) {
+        dataStore.edit { prefs ->
+            prefs[Keys.LAST_ACTIVE_SOURCE] = activeSource.name
+            if (lastNightscoutReadingTimestamp != null) {
+                prefs[Keys.LAST_NIGHTSCOUT_READING_TIMESTAMP] = lastNightscoutReadingTimestamp
+            } else {
+                prefs.remove(Keys.LAST_NIGHTSCOUT_READING_TIMESTAMP)
+            }
         }
     }
 

@@ -81,5 +81,6 @@ data class GlucoseUiState(
     val nightscoutSettings: NightscoutFallbackSettings = NightscoutFallbackSettings(),
     val hasNightscoutSecret: Boolean = false,
     val nightscoutConnectionState: NightscoutConnectionState = NightscoutConnectionState.Idle,
+    val nightscoutTokenReentryNeeded: Boolean = false,
     val activeSource: GlucoseDataSource? = null,
 )

@@ -7,6 +7,8 @@ import com.neon.ascent.core.domain.glucose.GlucoseRefreshFailureReason
 import com.neon.ascent.core.domain.glucose.GlucoseRefreshResult
 import com.neon.ascent.core.domain.glucose.GlucoseRepository
 import com.neon.ascent.core.domain.glucose.GlucoseSource
+import com.neon.ascent.core.domain.glucose.NightscoutFallbackFailureReason
+import com.neon.ascent.core.domain.glucose.NightscoutFallbackStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,7 +30,9 @@ import javax.inject.Singleton
  * 2. When Nightscout fallback is enabled and configured, query Nightscout only if Share fails
  *    or Share's newest reading is missing / older than the configured stale threshold.
  * 3. Persist and emit the best available reading (Share wins ties) with a [GlucoseDataSource]
- *    provenance flag.
+ *    provenance flag that survives process restarts via [GlucoseSourceProvenanceStore].
+ * 4. Record background Nightscout fallback outcomes in [fallbackStatus] so the UI can surface
+ *    auth/reachability errors clearly without logging secrets.
  *
  * Room remains the single source of truth for all observations and history queries.
  * Concurrent [refresh] calls are serialized to avoid duplicate re-authentication storms.
@@ -39,6 +43,7 @@ class GlucoseRepositoryImpl internal constructor(
     private val glucoseDao: GlucoseDao,
     private val fallbackSource: GlucoseSource? = null,
     private val fallbackConfigProvider: NightscoutFallbackConfigProvider = DisabledNightscoutFallbackConfigProvider(),
+    private val provenanceStore: GlucoseSourceProvenanceStore = NoOpGlucoseSourceProvenanceStore,
     private val nowMillis: () -> Long = System::currentTimeMillis
 ) : GlucoseRepository {
 
@@ -52,6 +57,7 @@ class GlucoseRepositoryImpl internal constructor(
         glucoseDao = glucoseDao,
         fallbackSource = null,
         fallbackConfigProvider = DisabledNightscoutFallbackConfigProvider(),
+        provenanceStore = NoOpGlucoseSourceProvenanceStore,
         nowMillis = nowMillis
     )
 
@@ -60,34 +66,61 @@ class GlucoseRepositoryImpl internal constructor(
         shareSource: ShareSource,
         nightscoutSource: NightscoutSource,
         fallbackConfigProvider: NightscoutFallbackConfigProvider,
+        provenanceStore: GlucoseSourceProvenanceStore,
         glucoseDao: GlucoseDao
     ) : this(
         primarySource = shareSource,
         glucoseDao = glucoseDao,
         fallbackSource = nightscoutSource,
         fallbackConfigProvider = fallbackConfigProvider,
+        provenanceStore = provenanceStore,
         nowMillis = System::currentTimeMillis
     )
 
     private val refreshMutex = Mutex()
     private val _lastSuccessfulPoll = MutableStateFlow<Long?>(null)
     private val _activeSource = MutableStateFlow<GlucoseDataSource?>(null)
+    private val _fallbackStatus = MutableStateFlow<NightscoutFallbackStatus>(NightscoutFallbackStatus.Idle)
     private val _nightscoutTimestamps = MutableStateFlow<Set<Long>>(emptySet())
+    private val _shareTimestamps = MutableStateFlow<Set<Long>>(emptySet())
 
     override val lastSuccessfulPoll: StateFlow<Long?> = _lastSuccessfulPoll.asStateFlow()
     override val activeSource: StateFlow<GlucoseDataSource?> = _activeSource.asStateFlow()
+    override val fallbackStatus: StateFlow<NightscoutFallbackStatus> = _fallbackStatus.asStateFlow()
+
+    override fun clearFallbackStatus() {
+        _fallbackStatus.value = NightscoutFallbackStatus.Idle
+    }
 
     override fun observeLatest(): Flow<GlucoseReading?> =
-        combine(glucoseDao.getLatest(), _nightscoutTimestamps) { entity, nightscoutTimestamps ->
-            entity?.toDomainWithSource(nightscoutTimestamps)
+        combine(
+            glucoseDao.getLatest(),
+            _nightscoutTimestamps,
+            _shareTimestamps,
+            provenanceStore.provenance,
+        ) { entity, nightscoutTimestamps, shareTimestamps, persisted ->
+            if (_activeSource.value == null && persisted.activeSource != null) {
+                _activeSource.value = persisted.activeSource
+            }
+            entity?.toDomainWithSource(
+                nightscoutTimestamps = nightscoutTimestamps,
+                shareTimestamps = shareTimestamps,
+                persisted = persisted,
+            )
         }
 
     override suspend fun getHistory(hours: Int): List<GlucoseReading> {
         if (hours <= 0) return emptyList()
         val sinceTimestamp = nowMillis() - hours.toLong() * MILLIS_PER_HOUR
         val nightscoutTimestamps = _nightscoutTimestamps.value
+        val shareTimestamps = _shareTimestamps.value
+        val persisted = provenanceStore.provenance.first()
         return glucoseDao.getSince(sinceTimestamp).first().map { entity ->
-            entity.toDomainWithSource(nightscoutTimestamps)
+            entity.toDomainWithSource(
+                nightscoutTimestamps = nightscoutTimestamps,
+                shareTimestamps = shareTimestamps,
+                persisted = persisted,
+            )
         }
     }
 
@@ -118,6 +151,10 @@ class GlucoseRepositoryImpl internal constructor(
                 if (nightscoutResult.isSuccess) {
                     val nightscoutReadings = nightscoutResult.getOrThrow()
                         .map { it.copy(source = GlucoseDataSource.NIGHTSCOUT) }
+                    _fallbackStatus.value = NightscoutFallbackStatus.Succeeded(
+                        readingCount = nightscoutReadings.size,
+                        atMillis = nowMillis()
+                    )
                     val bestNightscoutTimestamp = nightscoutReadings.maxOfOrNull { it.timestamp }
 
                     if (bestNightscoutTimestamp != null &&
@@ -134,6 +171,7 @@ class GlucoseRepositoryImpl internal constructor(
                     }
                 } else {
                     val nsError = nightscoutResult.exceptionOrNull()
+                    _fallbackStatus.value = mapNightscoutFallbackFailure(nsError, nowMillis())
                     logWarn(
                         "Nightscout fallback failed while Share was stale " +
                             "(${nsError?.javaClass?.simpleName}); keeping Share result"
@@ -160,6 +198,10 @@ class GlucoseRepositoryImpl internal constructor(
             if (nightscoutResult.isSuccess) {
                 val nightscoutReadings = nightscoutResult.getOrThrow()
                     .map { it.copy(source = GlucoseDataSource.NIGHTSCOUT) }
+                _fallbackStatus.value = NightscoutFallbackStatus.Succeeded(
+                    readingCount = nightscoutReadings.size,
+                    atMillis = nowMillis()
+                )
                 if (nightscoutReadings.isNotEmpty()) {
                     return@withLock handleSuccessfulFetch(
                         readings = nightscoutReadings,
@@ -169,6 +211,7 @@ class GlucoseRepositoryImpl internal constructor(
                 logWarn("Nightscout fallback returned no readings after Dexcom Share failure")
             } else {
                 val nsError = nightscoutResult.exceptionOrNull()
+                _fallbackStatus.value = mapNightscoutFallbackFailure(nsError, nowMillis())
                 logWarn("Nightscout fallback also failed (${nsError?.javaClass?.simpleName})")
             }
 
@@ -210,7 +253,7 @@ class GlucoseRepositoryImpl internal constructor(
         }
         val cutoff = polledAt - RETENTION_MILLIS
         glucoseDao.deleteOlderThan(cutoff)
-        updateSourceProvenance(readings, cutoff)
+        updateSourceProvenance(readings, winningSource, cutoff)
 
         _lastSuccessfulPoll.value = polledAt
         _activeSource.value = winningSource
@@ -237,29 +280,95 @@ class GlucoseRepositoryImpl internal constructor(
         }
     }
 
-    private fun updateSourceProvenance(readings: List<GlucoseReading>, cutoffMillis: Long) {
-        val updated = _nightscoutTimestamps.value
+    private suspend fun updateSourceProvenance(
+        readings: List<GlucoseReading>,
+        winningSource: GlucoseDataSource,
+        cutoffMillis: Long
+    ) {
+        val updatedNightscout = _nightscoutTimestamps.value
+            .filterTo(HashSet()) { it >= cutoffMillis }
+        val updatedShare = _shareTimestamps.value
             .filterTo(HashSet()) { it >= cutoffMillis }
 
         for (reading in readings) {
             if (reading.source == GlucoseDataSource.NIGHTSCOUT) {
-                updated.add(reading.timestamp)
+                updatedNightscout.add(reading.timestamp)
+                updatedShare.remove(reading.timestamp)
             } else {
-                updated.remove(reading.timestamp)
+                updatedShare.add(reading.timestamp)
+                updatedNightscout.remove(reading.timestamp)
             }
         }
-        _nightscoutTimestamps.value = updated
+        _nightscoutTimestamps.value = updatedNightscout
+        _shareTimestamps.value = updatedShare
+
+        val newestNightscoutTs = if (winningSource == GlucoseDataSource.NIGHTSCOUT) {
+            readings
+                .filter { it.source == GlucoseDataSource.NIGHTSCOUT }
+                .maxOfOrNull { it.timestamp }
+        } else {
+            null
+        }
+        provenanceStore.update(
+            activeSource = winningSource,
+            lastNightscoutReadingTimestamp = newestNightscoutTs,
+        )
     }
 
     private fun GlucoseReadingEntity.toDomainWithSource(
-        nightscoutTimestamps: Set<Long>
+        nightscoutTimestamps: Set<Long>,
+        shareTimestamps: Set<Long>,
+        persisted: PersistedGlucoseSourceProvenance,
     ): GlucoseReading {
-        val source = if (timestamp in nightscoutTimestamps) {
-            GlucoseDataSource.NIGHTSCOUT
-        } else {
-            GlucoseDataSource.SHARE
+        val source = when {
+            timestamp in nightscoutTimestamps -> GlucoseDataSource.NIGHTSCOUT
+            timestamp in shareTimestamps -> GlucoseDataSource.SHARE
+            persisted.activeSource == GlucoseDataSource.NIGHTSCOUT &&
+                persisted.lastNightscoutReadingTimestamp == timestamp -> GlucoseDataSource.NIGHTSCOUT
+            else -> GlucoseDataSource.SHARE
         }
         return toDomain().copy(source = source)
+    }
+
+    private fun mapNightscoutFallbackFailure(
+        error: Throwable?,
+        atMillis: Long
+    ): NightscoutFallbackStatus.Failed = when (error) {
+        is NightscoutApiException.InvalidUrlException -> NightscoutFallbackStatus.Failed(
+            reason = NightscoutFallbackFailureReason.INVALID_URL,
+            atMillis = atMillis
+        )
+
+        is NightscoutApiException.AuthenticationException -> NightscoutFallbackStatus.Failed(
+            reason = NightscoutFallbackFailureReason.UNAUTHORIZED,
+            httpCode = error.httpCode,
+            atMillis = atMillis
+        )
+
+        is NightscoutApiException.NetworkException -> NightscoutFallbackStatus.Failed(
+            reason = if (error.isTimeout) {
+                NightscoutFallbackFailureReason.TIMEOUT
+            } else {
+                NightscoutFallbackFailureReason.UNREACHABLE
+            },
+            atMillis = atMillis
+        )
+
+        is NightscoutApiException.HttpErrorException -> NightscoutFallbackStatus.Failed(
+            reason = NightscoutFallbackFailureReason.SERVER_ERROR,
+            httpCode = error.httpCode,
+            atMillis = atMillis
+        )
+
+        is NightscoutApiException.ParseException -> NightscoutFallbackStatus.Failed(
+            reason = NightscoutFallbackFailureReason.PARSE_ERROR,
+            atMillis = atMillis
+        )
+
+        else -> NightscoutFallbackStatus.Failed(
+            reason = NightscoutFallbackFailureReason.UNREACHABLE,
+            atMillis = atMillis
+        )
     }
 
     private fun mapFailure(error: Throwable): GlucoseRefreshResult.RequestFailed {

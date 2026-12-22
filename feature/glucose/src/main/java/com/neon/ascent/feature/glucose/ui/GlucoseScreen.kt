@@ -140,6 +140,7 @@ fun GlucoseScreen(
         onRetryNightscoutTest = viewModel::testSavedNightscoutConnection,
         onClearNightscoutSettings = viewModel::clearNightscoutSettings,
         onResetNightscoutConnectionState = viewModel::resetNightscoutConnectionState,
+        onDismissNightscoutTokenReentryHint = viewModel::dismissNightscoutTokenReentryHint,
         modifier = modifier,
     )
 }
@@ -184,6 +185,7 @@ internal fun GlucoseScreenContent(
     onRetryNightscoutTest: () -> Unit = {},
     onClearNightscoutSettings: () -> Unit = {},
     onResetNightscoutConnectionState: () -> Unit = {},
+    onDismissNightscoutTokenReentryHint: () -> Unit = {},
 ) {
     val theme = LocalNeonTheme.current
     var showThresholdDialog by remember { mutableStateOf(false) }
@@ -295,9 +297,11 @@ internal fun GlucoseScreenContent(
                     hasSavedSecret = uiState.hasNightscoutSecret,
                     connectionState = uiState.nightscoutConnectionState,
                     activeSource = uiState.activeSource,
+                    tokenReentryNeeded = uiState.nightscoutTokenReentryNeeded,
                     onToggleEnabled = onToggleNightscoutEnabled,
                     onConfigureClick = { showNightscoutDialog = true },
                     onRetryTest = onRetryNightscoutTest,
+                    onDismissTokenReentryHint = onDismissNightscoutTokenReentryHint,
                 )
 
                 Spacer(modifier = Modifier.height(8.dp))

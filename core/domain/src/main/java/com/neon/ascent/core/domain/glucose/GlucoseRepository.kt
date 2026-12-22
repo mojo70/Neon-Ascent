@@ -21,6 +21,16 @@ interface GlucoseRepository {
     val activeSource: StateFlow<GlucoseDataSource?>
         get() = DEFAULT_ACTIVE_SOURCE
 
+    /**
+     * Latest runtime outcome from an automatic Nightscout fallback attempt so the UI can surface
+     * background 401/unreachable/timeout errors without polling secrets.
+     */
+    val fallbackStatus: StateFlow<NightscoutFallbackStatus>
+        get() = DEFAULT_FALLBACK_STATUS
+
+    /** Clears any recorded background Nightscout fallback status (e.g., when editing or clearing config). */
+    fun clearFallbackStatus() {}
+
     /** Observes the most recent persisted glucose reading, or null if none exist. */
     fun observeLatest(): Flow<GlucoseReading?>
 
@@ -40,5 +50,7 @@ interface GlucoseRepository {
 
     companion object {
         private val DEFAULT_ACTIVE_SOURCE: StateFlow<GlucoseDataSource?> = MutableStateFlow(null)
+        private val DEFAULT_FALLBACK_STATUS: StateFlow<NightscoutFallbackStatus> =
+            MutableStateFlow(NightscoutFallbackStatus.Idle)
     }
 }

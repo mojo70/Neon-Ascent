@@ -18,8 +18,10 @@ import com.neon.ascent.core.domain.glucose.GlucoseReading
 import com.neon.ascent.core.domain.glucose.GlucoseRefreshFailureReason
 import com.neon.ascent.core.domain.glucose.GlucoseRefreshResult
 import com.neon.ascent.core.domain.glucose.GlucoseRepository
+import com.neon.ascent.core.domain.glucose.NightscoutFallbackFailureReason
 import com.neon.ascent.core.domain.glucose.NightscoutFallbackPreferences
 import com.neon.ascent.core.domain.glucose.NightscoutFallbackSettings
+import com.neon.ascent.core.domain.glucose.NightscoutFallbackStatus
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -96,12 +98,18 @@ class GlucoseViewModel internal constructor(
         val evaluationCounter: Long = 0L,
     )
 
+    private data class NightscoutUiAuxiliary(
+        val settings: NightscoutFallbackSettings,
+        val manualConnectionState: NightscoutConnectionState,
+        val backgroundFallbackStatus: NightscoutFallbackStatus,
+        val tokenReentryPending: Boolean,
+    )
+
     private data class AuxiliaryState(
         val sync: SyncState,
         val lastSuccessfulPoll: Long?,
         val activeSource: GlucoseDataSource?,
-        val nightscoutSettings: NightscoutFallbackSettings,
-        val nightscoutConnectionState: NightscoutConnectionState,
+        val nightscout: NightscoutUiAuxiliary,
     )
 
     private val alarmStateMutex = Mutex()
@@ -117,19 +125,31 @@ class GlucoseViewModel internal constructor(
             latest to glucoseRepository.getHistory(historyHours)
         }
 
+    private val nightscoutAuxiliaryFlow: Flow<NightscoutUiAuxiliary> = combine(
+        nightscoutPreferences.nightscoutSettings,
+        nightscoutConnectionState,
+        glucoseRepository.fallbackStatus,
+        nightscoutPreferences.nightscoutTokenReentryPending,
+    ) { nsSettings, manualState, backgroundStatus, tokenReentryPending ->
+        NightscoutUiAuxiliary(
+            settings = nsSettings,
+            manualConnectionState = manualState,
+            backgroundFallbackStatus = backgroundStatus,
+            tokenReentryPending = tokenReentryPending,
+        )
+    }
+
     private val auxiliaryFlow: Flow<AuxiliaryState> = combine(
         syncState,
         glucoseRepository.lastSuccessfulPoll,
         glucoseRepository.activeSource,
-        nightscoutPreferences.nightscoutSettings,
-        nightscoutConnectionState,
-    ) { sync, lastPoll, activeSource, nsSettings, nsConnection ->
+        nightscoutAuxiliaryFlow,
+    ) { sync, lastPoll, activeSource, nsAux ->
         AuxiliaryState(
             sync = sync,
             lastSuccessfulPoll = lastPoll,
             activeSource = activeSource,
-            nightscoutSettings = nsSettings,
-            nightscoutConnectionState = nsConnection,
+            nightscout = nsAux,
         )
     }
 
@@ -183,6 +203,19 @@ class GlucoseViewModel internal constructor(
             else -> GlucoseReliabilityStatus.HEALTHY
         }
 
+        val nsAux = aux.nightscout
+        val hasNightscoutSecret = nightscoutCredentialStore.hasApiSecret()
+        val effectiveNightscoutConnectionState = when {
+            nsAux.manualConnectionState is NightscoutConnectionState.Testing ->
+                nsAux.manualConnectionState
+            nsAux.settings.isActive &&
+                nsAux.backgroundFallbackStatus !is NightscoutFallbackStatus.Idle ->
+                mapFallbackStatus(nsAux.backgroundFallbackStatus)
+            else -> nsAux.manualConnectionState
+        }
+        val nightscoutTokenReentryNeeded =
+            nsAux.tokenReentryPending && nsAux.settings.isConfigured && !hasNightscoutSecret
+
         GlucoseUiState(
             latest = latest,
             history = history,
@@ -197,9 +230,10 @@ class GlucoseViewModel internal constructor(
             hasCredentials = hasCredentials,
             configuredUsername = if (hasCredentials) credentialStore.getUsername() else null,
             reliabilityStatus = reliabilityStatus,
-            nightscoutSettings = aux.nightscoutSettings,
-            hasNightscoutSecret = nightscoutCredentialStore.hasApiSecret(),
-            nightscoutConnectionState = aux.nightscoutConnectionState,
+            nightscoutSettings = nsAux.settings,
+            hasNightscoutSecret = hasNightscoutSecret,
+            nightscoutConnectionState = effectiveNightscoutConnectionState,
+            nightscoutTokenReentryNeeded = nightscoutTokenReentryNeeded,
             activeSource = aux.activeSource ?: latest?.source,
         )
     }.stateIn(
@@ -353,6 +387,7 @@ class GlucoseViewModel internal constructor(
             NightscoutFallbackSettings.MAX_STALE_THRESHOLD_MINUTES,
         )
 
+        glucoseRepository.clearFallbackStatus()
         viewModelScope.launch {
             nightscoutPreferences.setNightscoutSettings(
                 NightscoutFallbackSettings(
@@ -361,6 +396,7 @@ class GlucoseViewModel internal constructor(
                     staleThresholdMinutes = clampedThreshold,
                 ),
             )
+            nightscoutPreferences.setNightscoutTokenReentryPending(false)
             syncState.update { it.copy(evaluationCounter = it.evaluationCounter + 1L) }
             runNightscoutConnectionTest(
                 NightscoutConfig(
@@ -378,6 +414,7 @@ class GlucoseViewModel internal constructor(
             if (enabled && !current.isConfigured) return@launch
             nightscoutPreferences.setNightscoutSettings(current.copy(enabled = enabled))
             if (!enabled) {
+                glucoseRepository.clearFallbackStatus()
                 nightscoutConnectionState.value = NightscoutConnectionState.Idle
             }
         }
@@ -392,6 +429,7 @@ class GlucoseViewModel internal constructor(
         val cleanUrl = baseUrl.trim()
         val urlError = NightscoutSource.validateBaseUrl(cleanUrl)
         if (urlError != null) {
+            glucoseRepository.clearFallbackStatus()
             nightscoutConnectionState.value = NightscoutConnectionState.InvalidUrl(urlError)
             return
         }
@@ -402,6 +440,7 @@ class GlucoseViewModel internal constructor(
             else -> nightscoutCredentialStore.getApiSecret()
         }
 
+        glucoseRepository.clearFallbackStatus()
         runNightscoutConnectionTest(
             NightscoutConfig(
                 baseUrl = cleanUrl,
@@ -415,10 +454,12 @@ class GlucoseViewModel internal constructor(
         viewModelScope.launch {
             val current = nightscoutPreferences.nightscoutSettings.first()
             if (!current.isConfigured) {
+                glucoseRepository.clearFallbackStatus()
                 nightscoutConnectionState.value =
                     NightscoutConnectionState.InvalidUrl("Enter a Nightscout URL first.")
                 return@launch
             }
+            glucoseRepository.clearFallbackStatus()
             runNightscoutConnectionTest(
                 NightscoutConfig(
                     baseUrl = current.baseUrl,
@@ -432,16 +473,26 @@ class GlucoseViewModel internal constructor(
     fun clearNightscoutSettings() {
         nightscoutTestJob?.cancel()
         nightscoutCredentialStore.clear()
+        glucoseRepository.clearFallbackStatus()
         nightscoutConnectionState.value = NightscoutConnectionState.Idle
         viewModelScope.launch {
             nightscoutPreferences.setNightscoutSettings(NightscoutFallbackSettings())
+            nightscoutPreferences.setNightscoutTokenReentryPending(false)
             syncState.update { it.copy(evaluationCounter = it.evaluationCounter + 1L) }
+        }
+    }
+
+    /** Dismisses the post-restore reminder to re-enter a Nightscout API secret/token. */
+    fun dismissNightscoutTokenReentryHint() {
+        viewModelScope.launch {
+            nightscoutPreferences.setNightscoutTokenReentryPending(false)
         }
     }
 
     /** Clears transient Nightscout connection check banners. */
     fun resetNightscoutConnectionState() {
         nightscoutTestJob?.cancel()
+        glucoseRepository.clearFallbackStatus()
         nightscoutConnectionState.value = NightscoutConnectionState.Idle
     }
 
@@ -452,6 +503,7 @@ class GlucoseViewModel internal constructor(
             val result = nightscoutTester(config)
             nightscoutConnectionState.value = result.fold(
                 onSuccess = { readings ->
+                    nightscoutPreferences.setNightscoutTokenReentryPending(false)
                     NightscoutConnectionState.Reachable(readingCount = readings.size)
                 },
                 onFailure = { error ->
@@ -460,6 +512,45 @@ class GlucoseViewModel internal constructor(
             )
         }
     }
+
+    private fun mapFallbackStatus(status: NightscoutFallbackStatus): NightscoutConnectionState =
+        when (status) {
+            NightscoutFallbackStatus.Idle -> NightscoutConnectionState.Idle
+            is NightscoutFallbackStatus.Succeeded ->
+                NightscoutConnectionState.Reachable(readingCount = status.readingCount)
+
+            is NightscoutFallbackStatus.Failed -> when (status.reason) {
+                NightscoutFallbackFailureReason.INVALID_URL -> NightscoutConnectionState.InvalidUrl(
+                    "Nightscout URL is invalid. Tap Edit to update it.",
+                )
+
+                NightscoutFallbackFailureReason.UNAUTHORIZED -> {
+                    val codeLabel = status.httpCode?.let { " (HTTP $it)" }.orEmpty()
+                    NightscoutConnectionState.Unauthorized(
+                        "Nightscout rejected the API secret or token$codeLabel. Verify credentials.",
+                    )
+                }
+
+                NightscoutFallbackFailureReason.TIMEOUT -> NightscoutConnectionState.Unreachable(
+                    "Timed out contacting Nightscout. Check URL and network connectivity.",
+                )
+
+                NightscoutFallbackFailureReason.UNREACHABLE -> NightscoutConnectionState.Unreachable(
+                    "Could not reach Nightscout site. Check URL and network connection.",
+                )
+
+                NightscoutFallbackFailureReason.SERVER_ERROR -> {
+                    val codeLabel = status.httpCode?.let { " HTTP $it" }.orEmpty()
+                    NightscoutConnectionState.Unreachable(
+                        "Nightscout returned$codeLabel. Verify the site is online.",
+                    )
+                }
+
+                NightscoutFallbackFailureReason.PARSE_ERROR -> NightscoutConnectionState.Unreachable(
+                    "Unexpected response from Nightscout. Verify this is a Nightscout site URL.",
+                )
+            }
+        }
 
     private fun mapNightscoutError(error: Throwable): NightscoutConnectionState = when (error) {
         is NightscoutApiException.InvalidUrlException -> NightscoutConnectionState.InvalidUrl(

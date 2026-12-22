@@ -2469,6 +2469,11 @@ class FullDataBackupRepositoryImpl @Inject constructor(
                             staleThresholdMinutes = fallbackAge
                         )
                     )
+                    // API secret/token is excluded from backups (Standing Rule #6); surface a
+                    // dismissible re-entry reminder when a configured Nightscout URL is restored.
+                    followerPreferencesDataStore.setNightscoutTokenReentryPending(
+                        sanitizedUrl.isNotBlank()
+                    )
                 }
             }
 

@@ -2750,6 +2750,10 @@ class FullDataBackupRepositoryImplTest {
         assertTrue(restoredAfterReplace.enabled)
         assertEquals("https://my-nightscout.herokuapp.com/ns", restoredAfterReplace.baseUrl)
         assertEquals(20, restoredAfterReplace.staleThresholdMinutes)
+        assertTrue(
+            "Restoring configured Nightscout URL should set token re-entry hint",
+            followerPrefs.nightscoutTokenReentryPending.first()
+        )
 
         // Verify MERGE round-trip with disabled fallback + custom threshold
         followerPrefs.setNightscoutSettings(
@@ -2768,6 +2772,7 @@ class FullDataBackupRepositoryImplTest {
                 staleThresholdMinutes = 30
             )
         )
+        followerPrefs.setNightscoutTokenReentryPending(false)
         val mergeResult = repository.restoreBackupJson(exportedMergeJson, RestoreMode.MERGE)
         assertTrue(mergeResult.success)
 
@@ -2775,6 +2780,7 @@ class FullDataBackupRepositoryImplTest {
         assertFalse(restoredAfterMerge.enabled)
         assertEquals("https://backup-ns.example.com", restoredAfterMerge.baseUrl)
         assertEquals(18, restoredAfterMerge.staleThresholdMinutes)
+        assertTrue(followerPrefs.nightscoutTokenReentryPending.first())
     }
 
     @Test
@@ -2786,6 +2792,7 @@ class FullDataBackupRepositoryImplTest {
             staleThresholdMinutes = 25
         )
         followerPrefs.setNightscoutSettings(existingNightscout)
+        followerPrefs.setNightscoutTokenReentryPending(false)
 
         val legacyV16Json = """
             {
@@ -2809,6 +2816,7 @@ class FullDataBackupRepositoryImplTest {
 
         assertEquals(190, followerPrefs.alarmRule.first().highThreshold)
         assertEquals(existingNightscout, followerPrefs.nightscoutSettings.first())
+        assertFalse(followerPrefs.nightscoutTokenReentryPending.first())
     }
 }
 
