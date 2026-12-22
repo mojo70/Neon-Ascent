@@ -4,6 +4,7 @@ import com.neon.ascent.core.common.NeonThemeData
 import com.neon.ascent.core.domain.alarm.AlarmRule
 import com.neon.ascent.core.domain.glucose.GlucoseDataSource
 import com.neon.ascent.core.domain.glucose.GlucoseReading
+import com.neon.ascent.core.domain.glucose.GlucoseSubject
 import com.neon.ascent.core.domain.glucose.Trend
 import com.neon.ascent.feature.glucose.ui.GlucoseReliabilityStatus
 import com.neon.ascent.feature.glucose.ui.GlucoseUiState
@@ -220,6 +221,12 @@ class DeckGlucoseCardTest {
             glucoseZoneColor(GlucoseZone.IN_RANGE, cyber),
             glucoseZoneColor(GlucoseZone.IN_RANGE, pilot),
         )
+
+        // PILOT stays strictly within red night-vision cockpit theme tokens
+        assertEquals(pilot.inkMuted, glucoseZoneColor(GlucoseZone.IN_RANGE, pilot))
+        assertEquals(pilot.accent, glucoseZoneColor(GlucoseZone.NEAR_THRESHOLD, pilot))
+        assertEquals(pilot.ink, glucoseZoneColor(GlucoseZone.OUT_OF_RANGE, pilot))
+        assertEquals(pilot.inkFaint, glucoseZoneColor(GlucoseZone.NO_DATA, pilot))
     }
 
     @Test
@@ -246,5 +253,135 @@ class DeckGlucoseCardTest {
         val shareResult = resolveDeckGlucosePresentation(shareState, now)
         assertEquals("3 min ago", shareResult.secondaryText)
         assertFalse(shareResult.accessibilitySummary.contains("Nightscout"))
+    }
+
+    @Test
+    fun resolveDeckGlucosePresentation_showsSubjectInLabelWhenMultipleSubjectsExistOrFollowingOther() {
+        val self = GlucoseSubject.self()
+        val son = GlucoseSubject.other("Son")
+
+        // Single SELF subject -> plain "GLUCOSE"
+        val singleSelf = resolveDeckGlucosePresentation(
+            GlucoseUiState(
+                latest = GlucoseReading(value = 110, timestamp = now - 60_000L, trend = Trend.Flat),
+                isFollowing = true,
+                rule = defaultRule,
+                isLoading = false,
+                activeSubject = self,
+                knownSubjects = listOf(self),
+            ),
+            now,
+        )
+        assertEquals("GLUCOSE", singleSelf.sectionLabel)
+
+        // Multiple subjects, SELF active -> "GLUCOSE · You"
+        val multiSelf = resolveDeckGlucosePresentation(
+            GlucoseUiState(
+                latest = GlucoseReading(value = 110, timestamp = now - 60_000L, trend = Trend.Flat),
+                isFollowing = true,
+                rule = defaultRule,
+                isLoading = false,
+                activeSubject = self,
+                knownSubjects = listOf(self, son),
+            ),
+            now,
+        )
+        assertEquals("GLUCOSE · You", multiSelf.sectionLabel)
+        assertTrue(multiSelf.accessibilitySummary.contains("You"))
+
+        // Multiple subjects, OTHER active -> "GLUCOSE · Son"
+        val multiOther = resolveDeckGlucosePresentation(
+            GlucoseUiState(
+                latest = GlucoseReading(
+                    value = 54,
+                    timestamp = now - 60_000L,
+                    trend = Trend.Down,
+                    subjectId = son.id,
+                ),
+                isFollowing = true,
+                rule = defaultRule,
+                isLoading = false,
+                activeSubject = son,
+                knownSubjects = listOf(self, son),
+            ),
+            now,
+        )
+        assertEquals("GLUCOSE · Son", multiOther.sectionLabel)
+        assertTrue(multiOther.accessibilitySummary.contains("Son"))
+        assertFalse(multiOther.sectionLabel.contains("You"))
+
+        // Single OTHER subject -> still clearly names that subject
+        val singleOther = resolveDeckGlucosePresentation(
+            GlucoseUiState(
+                latest = GlucoseReading(
+                    value = 120,
+                    timestamp = now - 60_000L,
+                    trend = Trend.Flat,
+                    subjectId = son.id,
+                ),
+                isFollowing = true,
+                rule = defaultRule,
+                isLoading = false,
+                activeSubject = son,
+                knownSubjects = listOf(son),
+            ),
+            now,
+        )
+        assertEquals("GLUCOSE · Son", singleOther.sectionLabel)
+    }
+
+    @Test
+    fun resolveDeckGlucosePresentation_alignsRapidTrendUrgencyWithShade() {
+        val rapidFall = resolveDeckGlucosePresentation(
+            GlucoseUiState(
+                latest = GlucoseReading(
+                    value = 112,
+                    timestamp = now - 60_000L,
+                    trend = Trend.DoubleDown,
+                ),
+                isFollowing = true,
+                rule = defaultRule,
+                isLoading = false,
+            ),
+            now,
+        )
+        assertEquals("FALLING FAST", rapidFall.badgeLabel)
+        assertEquals(GlucoseZone.NEAR_THRESHOLD, rapidFall.valueZone)
+        assertEquals(GlucoseZone.NEAR_THRESHOLD, rapidFall.badgeZone)
+
+        val rapidRise = resolveDeckGlucosePresentation(
+            GlucoseUiState(
+                latest = GlucoseReading(
+                    value = 140,
+                    timestamp = now - 60_000L,
+                    trend = Trend.DoubleUp,
+                ),
+                isFollowing = true,
+                rule = defaultRule,
+                isLoading = false,
+            ),
+            now,
+        )
+        assertEquals("RISING FAST", rapidRise.badgeLabel)
+        assertEquals(GlucoseZone.NEAR_THRESHOLD, rapidRise.valueZone)
+        assertEquals(GlucoseZone.NEAR_THRESHOLD, rapidRise.badgeZone)
+
+        // Urgent low still takes precedence over rapid fall
+        val urgentLowRapid = resolveDeckGlucosePresentation(
+            GlucoseUiState(
+                latest = GlucoseReading(
+                    value = 52,
+                    timestamp = now - 60_000L,
+                    trend = Trend.DoubleDown,
+                ),
+                isFollowing = true,
+                rule = defaultRule,
+                isLoading = false,
+            ),
+            now,
+        )
+        assertEquals("URGENT LOW", urgentLowRapid.badgeLabel)
+        assertEquals(GlucoseZone.OUT_OF_RANGE, urgentLowRapid.valueZone)
+        assertEquals(GlucoseZone.OUT_OF_RANGE, urgentLowRapid.badgeZone)
     }
 }

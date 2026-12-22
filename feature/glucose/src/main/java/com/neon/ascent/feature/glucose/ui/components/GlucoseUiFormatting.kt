@@ -166,10 +166,10 @@ internal fun glucoseZoneColor(
             GlucoseZone.NO_DATA -> theme.inkMuted
         }
         VisualMode.PILOT -> when (zone) {
-            GlucoseZone.IN_RANGE -> Color(0xFF66BB6A)
-            GlucoseZone.NEAR_THRESHOLD -> Color(0xFFFFB300)
+            GlucoseZone.IN_RANGE -> theme.inkMuted
+            GlucoseZone.NEAR_THRESHOLD -> theme.accent
             GlucoseZone.OUT_OF_RANGE -> theme.ink
-            GlucoseZone.NO_DATA -> theme.inkMuted
+            GlucoseZone.NO_DATA -> theme.inkFaint
         }
         VisualMode.CYBER -> when (zone) {
             GlucoseZone.IN_RANGE -> NeonGreen

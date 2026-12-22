@@ -1,5 +1,7 @@
 package com.neon.ascent.core.domain.notifications.models
 
+import com.neon.ascent.core.domain.glucose.GlucoseSubjectType
+import com.neon.ascent.core.domain.glucose.Trend
 import com.neon.ascent.core.domain.workout.models.RecoveryScore
 import com.neon.ascent.core.domain.workout.models.WorkoutSession
 import java.time.Instant
@@ -96,6 +98,27 @@ data class BriefDirectiveClause(
     val count: Int = 0
 )
 
+enum class GlucoseClauseTrigger {
+    URGENT_LOW,
+    LOW,
+    HIGH,
+    RAPID_FALL,
+    RAPID_RISE,
+    NO_DATA
+}
+
+data class BriefGlucoseClause(
+    val subjectId: String,
+    val subjectType: GlucoseSubjectType,
+    val subjectDisplayName: String,
+    val trigger: GlucoseClauseTrigger,
+    val cardClauseText: String,
+    val shadeClauseText: String,
+    val readingValue: Int? = null,
+    val trend: Trend = Trend.None,
+    val noDataMinutes: Long? = null
+)
+
 data class BriefFacts(
     val slot: BriefSlot,
     val generatedAt: Instant = Instant.now(),
@@ -108,10 +131,18 @@ data class BriefFacts(
     val leadMetric: String? = null,
     val leadValue: String? = null,
     val isWeekShort: Boolean = false,
-    val directiveClause: BriefDirectiveClause? = null
+    val directiveClause: BriefDirectiveClause? = null,
+    val glucoseClause: BriefGlucoseClause? = null
 ) {
     val factsHash: String
-        get() = "${slot.name}_${leadMetric ?: "none"}_${leadValue ?: "none"}_${lastSession?.id}_${vitals.sanctumScore}_${vitals.seed}_${vitals.chargeNow}_${directiveClause?.clauseText}"
+        get() {
+            val base = "${slot.name}_${leadMetric ?: "none"}_${leadValue ?: "none"}_${lastSession?.id}_${vitals.sanctumScore}_${vitals.seed}_${vitals.chargeNow}_${directiveClause?.clauseText}"
+            return if (glucoseClause != null) {
+                "${base}_${glucoseClause.subjectId}_${glucoseClause.cardClauseText}"
+            } else {
+                base
+            }
+        }
 }
 
 data class BriefAction(

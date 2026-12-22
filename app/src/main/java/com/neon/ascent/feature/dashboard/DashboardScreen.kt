@@ -50,6 +50,9 @@ import com.neon.ascent.core.domain.character.models.UserCharacter
 import com.neon.ascent.feature.health.domain.uplink.LiveBiometrics
 import com.neon.ascent.core.domain.goals.models.*
 import com.neon.ascent.core.domain.notifications.brief.DirectiveClauseResolver
+import com.neon.ascent.core.domain.notifications.brief.GlucoseClauseResolver
+import com.neon.ascent.core.domain.notifications.models.BriefGlucoseClause
+import com.neon.ascent.core.domain.notifications.models.GlucoseClauseTrigger
 import com.neon.ascent.feature.goals.ui.ascension.QuickTaskBottomSheet
 import com.neon.ascent.core.common.CelebrationOverlay
 import com.neon.ascent.ui.*
@@ -225,6 +228,36 @@ fun HudBracket(modifier: Modifier = Modifier, color: Color, rotate: Float = 0f) 
     }
 }
 
+internal fun glucoseClauseColor(
+    trigger: GlucoseClauseTrigger,
+    theme: NeonThemeData,
+): Color = when (theme.mode) {
+    VisualMode.STEVE -> when (trigger) {
+        GlucoseClauseTrigger.URGENT_LOW,
+        GlucoseClauseTrigger.LOW,
+        GlucoseClauseTrigger.HIGH -> theme.accentDanger
+        GlucoseClauseTrigger.RAPID_FALL,
+        GlucoseClauseTrigger.RAPID_RISE -> theme.ink
+        GlucoseClauseTrigger.NO_DATA -> theme.inkMuted
+    }
+    VisualMode.PILOT -> when (trigger) {
+        GlucoseClauseTrigger.URGENT_LOW,
+        GlucoseClauseTrigger.LOW,
+        GlucoseClauseTrigger.HIGH -> theme.ink
+        GlucoseClauseTrigger.RAPID_FALL,
+        GlucoseClauseTrigger.RAPID_RISE -> theme.accent
+        GlucoseClauseTrigger.NO_DATA -> theme.inkMuted
+    }
+    VisualMode.CYBER -> when (trigger) {
+        GlucoseClauseTrigger.URGENT_LOW,
+        GlucoseClauseTrigger.LOW,
+        GlucoseClauseTrigger.HIGH -> NeonRed
+        GlucoseClauseTrigger.RAPID_FALL,
+        GlucoseClauseTrigger.RAPID_RISE -> NeonYellow
+        GlucoseClauseTrigger.NO_DATA -> theme.inkMuted
+    }
+}
+
 @Composable
 fun NeuralBriefCard(
     insight: String,
@@ -237,6 +270,8 @@ fun NeuralBriefCard(
     namedDirective: AscensionDirective? = null,
     namedDirectiveDaysLeft: Long? = null,
     onDirectiveClick: ((String) -> Unit)? = null,
+    glucoseClause: BriefGlucoseClause? = null,
+    stripPersistedGlucoseLines: Boolean = false,
     showAltarNudge: Boolean = false,
     onAltarClick: (() -> Unit)? = null,
     onDismissAltarNudge: (() -> Unit)? = null,
@@ -246,6 +281,13 @@ fun NeuralBriefCard(
     val isWorkout = primaryActionTask?.tags?.any { 
         it.contains("workout", ignoreCase = true) || it.contains("lift", ignoreCase = true) 
     } == true
+    val displayInsight = remember(insight, stripPersistedGlucoseLines) {
+        if (stripPersistedGlucoseLines) {
+            GlucoseClauseResolver.stripGlucoseClauseLines(insight)
+        } else {
+            insight
+        }
+    }
     
     CyberCutFrame(
         modifier = Modifier.fillMaxWidth()
@@ -266,13 +308,33 @@ fun NeuralBriefCard(
                         modifier = Modifier.padding(bottom = 14.dp)
                     )
                     Text(
-                        text = insight.ifBlank { "Pulse sends after wake + 20m." },
+                        text = displayInsight.ifBlank { "Pulse sends after wake + 20m." },
                         color = theme.ink.copy(alpha = 0.8f),
                         fontSize = 14.sp,
                         fontFamily = FontFamily.Monospace,
                         fontStyle = FontStyle.Italic,
                         lineHeight = 18.sp
                     )
+                    if (glucoseClause != null) {
+                        val clauseColor = glucoseClauseColor(glucoseClause.trigger, theme)
+                        val clauseWeight = when (glucoseClause.trigger) {
+                            GlucoseClauseTrigger.URGENT_LOW,
+                            GlucoseClauseTrigger.LOW,
+                            GlucoseClauseTrigger.HIGH -> FontWeight.Bold
+                            GlucoseClauseTrigger.RAPID_FALL,
+                            GlucoseClauseTrigger.RAPID_RISE -> FontWeight.SemiBold
+                            GlucoseClauseTrigger.NO_DATA -> FontWeight.Medium
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = glucoseClause.cardClauseText,
+                            color = clauseColor,
+                            fontSize = 12.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = clauseWeight,
+                            lineHeight = 16.sp
+                        )
+                    }
                     if (namedDirective != null && namedDirectiveDaysLeft != null) {
                         Spacer(Modifier.height(10.dp))
                         Surface(
@@ -685,6 +747,7 @@ fun DashboardScreen(
             }
 
             val briefStatusVal by viewModel.briefStatus.collectAsState()
+            val briefGlucoseClause by viewModel.briefGlucoseClause.collectAsState()
             val dismissedNudgeDate by viewModel.dismissedAltarNudgeDate.collectAsState()
             val todayDateStr = remember { LocalDate.now().toString() }
             val isNudgeDismissedToday = dismissedNudgeDate == todayDateStr
@@ -708,6 +771,8 @@ fun DashboardScreen(
                 namedDirective = candidate?.directive,
                 namedDirectiveDaysLeft = candidate?.daysLeft,
                 onDirectiveClick = onDirectiveClick,
+                glucoseClause = briefGlucoseClause,
+                stripPersistedGlucoseLines = true,
                 showAltarNudge = showNudge,
                 onAltarClick = onAltarClick,
                 onDismissAltarNudge = { viewModel.dismissAltarNudge() },

@@ -4,6 +4,7 @@ import com.neon.ascent.core.domain.alarm.AlarmDecision
 import com.neon.ascent.core.domain.alarm.AlarmRule
 import com.neon.ascent.core.domain.glucose.GlucoseDataSource
 import com.neon.ascent.core.domain.glucose.GlucoseReading
+import com.neon.ascent.core.domain.glucose.GlucoseSubject
 import com.neon.ascent.core.domain.glucose.NightscoutFallbackSettings
 
 /**
@@ -83,4 +84,6 @@ data class GlucoseUiState(
     val nightscoutConnectionState: NightscoutConnectionState = NightscoutConnectionState.Idle,
     val nightscoutTokenReentryNeeded: Boolean = false,
     val activeSource: GlucoseDataSource? = null,
+    val activeSubject: GlucoseSubject = GlucoseSubject.self(),
+    val knownSubjects: List<GlucoseSubject> = listOf(GlucoseSubject.self()),
 )

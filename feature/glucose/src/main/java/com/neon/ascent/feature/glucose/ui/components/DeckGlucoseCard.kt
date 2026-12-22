@@ -36,9 +36,12 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -50,6 +53,8 @@ import com.neon.ascent.core.common.VisualMode
 import com.neon.ascent.core.domain.alarm.AlarmRule
 import com.neon.ascent.core.domain.glucose.GlucoseDataSource
 import com.neon.ascent.core.domain.glucose.GlucoseReading
+import com.neon.ascent.core.domain.glucose.GlucoseSubject
+import com.neon.ascent.core.domain.glucose.GlucoseSubjectType
 import com.neon.ascent.core.domain.glucose.Trend
 import com.neon.ascent.feature.glucose.ui.GlucoseReliabilityStatus
 import com.neon.ascent.feature.glucose.ui.GlucoseUiState
@@ -61,6 +66,7 @@ import kotlin.time.Duration.Companion.seconds
  * Presentation model for the compact DECK glucose section.
  */
 internal data class DeckGlucosePresentation(
+    val sectionLabel: String,
     val valueText: String?,
     val trendArrow: String,
     val emptyHeadline: String?,
@@ -74,15 +80,46 @@ internal data class DeckGlucosePresentation(
 )
 
 /**
+ * Resolves the section label for the DECK glucose section.
+ * Shows `"GLUCOSE · You"` or `"GLUCOSE · <Name>"` whenever more than one subject exists
+ * (or when following an [GlucoseSubjectType.OTHER] subject), and `"GLUCOSE"` when only
+ * a single `SELF` subject exists.
+ */
+internal fun resolveDeckGlucoseSectionLabel(
+    activeSubject: GlucoseSubject,
+    knownSubjects: List<GlucoseSubject>,
+): String {
+    val showSubject = knownSubjects.size > 1 || activeSubject.type == GlucoseSubjectType.OTHER
+    return if (showSubject) {
+        "GLUCOSE · ${activeSubject.resolvedDisplayName}"
+    } else {
+        "GLUCOSE"
+    }
+}
+
+/**
  * Resolves [GlucoseUiState] into a glanceable DECK summary while preserving clear
- * "No data" / "Not following" states and threshold color coding.
+ * "No data" / "Not following" states, subject clarity, and shade-aligned threshold/trend urgency.
  */
 internal fun resolveDeckGlucosePresentation(
     uiState: GlucoseUiState,
     nowMillis: Long,
 ): DeckGlucosePresentation {
+    val sectionLabel = resolveDeckGlucoseSectionLabel(
+        activeSubject = uiState.activeSubject,
+        knownSubjects = uiState.knownSubjects,
+    )
+    val showSubjectInSpeech = uiState.knownSubjects.size > 1 ||
+        uiState.activeSubject.type == GlucoseSubjectType.OTHER
+    val spokenPrefix = if (showSubjectInSpeech) {
+        "Glucose (${uiState.activeSubject.resolvedDisplayName})"
+    } else {
+        "Glucose"
+    }
+
     if (uiState.isLoading) {
         return DeckGlucosePresentation(
+            sectionLabel = sectionLabel,
             valueText = null,
             trendArrow = "",
             emptyHeadline = "--",
@@ -92,7 +129,7 @@ internal fun resolveDeckGlucosePresentation(
             badgeZone = GlucoseZone.NO_DATA,
             isWarningSecondary = false,
             isMutedReading = true,
-            accessibilitySummary = "Glucose monitor loading",
+            accessibilitySummary = "$spokenPrefix monitor loading",
         )
     }
 
@@ -102,6 +139,7 @@ internal fun resolveDeckGlucosePresentation(
             val hint = if (!uiState.hasCredentials) "Tap to connect" else "Tap to start"
             val spokenHint = if (!uiState.hasCredentials) "Credentials required" else "Follower stopped"
             return DeckGlucosePresentation(
+                sectionLabel = sectionLabel,
                 valueText = null,
                 trendArrow = "",
                 emptyHeadline = "Not following",
@@ -111,12 +149,13 @@ internal fun resolveDeckGlucosePresentation(
                 badgeZone = GlucoseZone.NO_DATA,
                 isWarningSecondary = false,
                 isMutedReading = true,
-                accessibilitySummary = "Glucose: Not following, $spokenHint",
+                accessibilitySummary = "$spokenPrefix: Not following, $spokenHint",
             )
         }
 
         return when (uiState.reliabilityStatus) {
             GlucoseReliabilityStatus.SHARE_UNREACHABLE -> DeckGlucosePresentation(
+                sectionLabel = sectionLabel,
                 valueText = null,
                 trendArrow = "",
                 emptyHeadline = "No data",
@@ -126,10 +165,11 @@ internal fun resolveDeckGlucosePresentation(
                 badgeZone = GlucoseZone.OUT_OF_RANGE,
                 isWarningSecondary = true,
                 isMutedReading = false,
-                accessibilitySummary = "Glucose: No data, cannot reach Share",
+                accessibilitySummary = "$spokenPrefix: No data, cannot reach Share",
             )
 
             GlucoseReliabilityStatus.CREDENTIALS_REQUIRED -> DeckGlucosePresentation(
+                sectionLabel = sectionLabel,
                 valueText = null,
                 trendArrow = "",
                 emptyHeadline = "No data",
@@ -139,12 +179,13 @@ internal fun resolveDeckGlucosePresentation(
                 badgeZone = GlucoseZone.NEAR_THRESHOLD,
                 isWarningSecondary = true,
                 isMutedReading = false,
-                accessibilitySummary = "Glucose: No data, credentials required",
+                accessibilitySummary = "$spokenPrefix: No data, credentials required",
             )
 
             GlucoseReliabilityStatus.NO_SENSOR_DATA,
             GlucoseReliabilityStatus.HEALTHY,
             -> DeckGlucosePresentation(
+                sectionLabel = sectionLabel,
                 valueText = null,
                 trendArrow = "",
                 emptyHeadline = "No data",
@@ -154,12 +195,12 @@ internal fun resolveDeckGlucosePresentation(
                 badgeZone = GlucoseZone.NEAR_THRESHOLD,
                 isWarningSecondary = false,
                 isMutedReading = false,
-                accessibilitySummary = "Glucose: No data from sensor",
+                accessibilitySummary = "$spokenPrefix: No data from sensor",
             )
         }
     }
 
-    val valueZone = classifyGlucoseZone(reading.value, uiState.rule)
+    val baseValueZone = classifyGlucoseZone(reading.value, uiState.rule)
     val ageText = formatReadingAge(reading.timestamp, nowMillis)
     val isViaNightscout = reading.source == GlucoseDataSource.NIGHTSCOUT
     val ageWithSource = if (isViaNightscout) "$ageText · via Nightscout" else ageText
@@ -167,7 +208,9 @@ internal fun resolveDeckGlucosePresentation(
     val trendSpoken = trendAccessibilityDescription(reading.trend)
     val isShareOffline = uiState.isFollowing &&
         uiState.reliabilityStatus == GlucoseReliabilityStatus.SHARE_UNREACHABLE
+    val isRapidTrend = reading.trend == Trend.DoubleDown || reading.trend == Trend.DoubleUp
 
+    val valueZone: GlucoseZone
     val badgeLabel: String
     val badgeZone: GlucoseZone
     val secondaryText: String
@@ -176,6 +219,7 @@ internal fun resolveDeckGlucosePresentation(
 
     when {
         !uiState.isFollowing -> {
+            valueZone = baseValueZone
             badgeLabel = "NOT FOLLOWING"
             badgeZone = GlucoseZone.NO_DATA
             secondaryText = ageWithSource
@@ -184,6 +228,7 @@ internal fun resolveDeckGlucosePresentation(
         }
 
         isShareOffline -> {
+            valueZone = baseValueZone
             badgeLabel = "SHARE OFFLINE"
             badgeZone = GlucoseZone.OUT_OF_RANGE
             secondaryText = ageWithSource
@@ -192,6 +237,7 @@ internal fun resolveDeckGlucosePresentation(
         }
 
         stale -> {
+            valueZone = baseValueZone
             badgeLabel = "NO DATA"
             badgeZone = GlucoseZone.NEAR_THRESHOLD
             secondaryText = "$ageText · Stale"
@@ -199,9 +245,20 @@ internal fun resolveDeckGlucosePresentation(
             isMutedReading = false
         }
 
+        baseValueZone != GlucoseZone.OUT_OF_RANGE && isRapidTrend -> {
+            // Align rapid rise/fall urgency color & badge with the Neural Brief shade.
+            valueZone = GlucoseZone.NEAR_THRESHOLD
+            badgeLabel = if (reading.trend == Trend.DoubleDown) "FALLING FAST" else "RISING FAST"
+            badgeZone = GlucoseZone.NEAR_THRESHOLD
+            secondaryText = ageWithSource
+            isWarningSecondary = false
+            isMutedReading = false
+        }
+
         else -> {
+            valueZone = baseValueZone
             badgeLabel = statusLabelFor(reading, uiState.rule)
-            badgeZone = valueZone
+            badgeZone = baseValueZone
             secondaryText = ageWithSource
             isWarningSecondary = false
             isMutedReading = false
@@ -217,6 +274,7 @@ internal fun resolveDeckGlucosePresentation(
     val sourceSpoken = if (isViaNightscout) ", via Nightscout" else ""
 
     return DeckGlucosePresentation(
+        sectionLabel = sectionLabel,
         valueText = reading.value.toString(),
         trendArrow = reading.trend.arrow,
         emptyHeadline = null,
@@ -226,7 +284,7 @@ internal fun resolveDeckGlucosePresentation(
         badgeZone = badgeZone,
         isWarningSecondary = isWarningSecondary,
         isMutedReading = isMutedReading,
-        accessibilitySummary = "Glucose ${reading.value} milligrams per deciliter, $trendSpoken, $statusSpoken, $ageText$sourceSpoken",
+        accessibilitySummary = "$spokenPrefix ${reading.value} milligrams per deciliter, $trendSpoken, $statusSpoken, $ageText$sourceSpoken",
     )
 }
 
@@ -322,7 +380,10 @@ fun DeckGlucoseCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f),
+            ) {
                 Box(
                     modifier = Modifier
                         .size(7.dp)
@@ -330,15 +391,38 @@ fun DeckGlucoseCard(
                         .background(badgeColor),
                 )
                 Spacer(modifier = Modifier.width(6.dp))
+                val sectionAnnotated = remember(presentation.sectionLabel, theme.ink, theme.inkMuted) {
+                    val separator = " · "
+                    val sepIndex = presentation.sectionLabel.indexOf(separator)
+                    if (sepIndex >= 0) {
+                        buildAnnotatedString {
+                            withStyle(SpanStyle(color = theme.inkMuted)) {
+                                append(presentation.sectionLabel.substring(0, sepIndex + separator.length))
+                            }
+                            withStyle(SpanStyle(color = theme.ink)) {
+                                append(presentation.sectionLabel.substring(sepIndex + separator.length))
+                            }
+                        }
+                    } else {
+                        buildAnnotatedString {
+                            withStyle(SpanStyle(color = theme.inkMuted)) {
+                                append(presentation.sectionLabel)
+                            }
+                        }
+                    }
+                }
                 Text(
-                    text = "GLUCOSE",
-                    color = theme.inkMuted,
+                    text = sectionAnnotated,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace,
                     letterSpacing = 1.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
+
+            Spacer(modifier = Modifier.width(8.dp))
 
             DeckStatusBadge(
                 text = presentation.badgeLabel,

@@ -13,6 +13,9 @@ import com.neon.ascent.core.domain.repository.WorkoutRepository
 import com.neon.ascent.core.domain.workout.models.SetType
 import com.neon.ascent.core.domain.workout.rules.RecoveryEngine
 import com.neon.ascent.core.data.datastore.BriefPreferencesDataStore
+import com.neon.ascent.core.data.datastore.FollowerPreferencesDataStore
+import com.neon.ascent.core.domain.glucose.GlucoseRepository
+import com.neon.ascent.core.domain.notifications.brief.BriefGlucoseSnapshotResolver
 import com.neon.ascent.core.domain.notifications.brief.DirectiveClauseResolver
 import com.neon.ascent.core.domain.repository.AscensionRepository
 import com.neon.ascent.core.domain.workout.rules.WorkoutRotationResolver
@@ -36,7 +39,9 @@ class BriefFactsBuilder @Inject constructor(
     private val dailyVitalRollupDao: DailyVitalRollupDao,
     private val healthManager: HealthManager,
     private val briefPrefs: BriefPreferencesDataStore,
-    private val ascensionRepository: AscensionRepository
+    private val ascensionRepository: AscensionRepository,
+    private val glucoseRepository: GlucoseRepository,
+    private val followerPrefs: FollowerPreferencesDataStore
 ) {
     suspend fun build(slot: BriefSlot = BriefSlot.AM): BriefFacts {
         val now = Instant.now()
@@ -266,6 +271,8 @@ class BriefFactsBuilder @Inject constructor(
             today = LocalDate.now(zone)
         )
 
+        val glucoseClause = resolveGlucoseClause(now.toEpochMilli())
+
         return BriefFacts(
             slot = slot,
             generatedAt = now,
@@ -278,7 +285,21 @@ class BriefFactsBuilder @Inject constructor(
             leadMetric = leadMetric,
             leadValue = leadValue,
             isWeekShort = false,
-            directiveClause = directiveClause
+            directiveClause = directiveClause,
+            glucoseClause = glucoseClause
         )
+    }
+
+    private suspend fun resolveGlucoseClause(nowMillis: Long): BriefGlucoseClause? {
+        return try {
+            BriefGlucoseSnapshotResolver.resolveFromRepository(
+                glucoseRepository = glucoseRepository,
+                followerEnabled = followerPrefs.glucoseFollowerEnabled.first(),
+                alarmRule = followerPrefs.alarmRule.first(),
+                nowMillis = nowMillis,
+            )
+        } catch (_: Exception) {
+            null
+        }
     }
 }

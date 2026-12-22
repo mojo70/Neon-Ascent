@@ -18,6 +18,7 @@ import com.neon.ascent.core.domain.glucose.GlucoseReading
 import com.neon.ascent.core.domain.glucose.GlucoseRefreshFailureReason
 import com.neon.ascent.core.domain.glucose.GlucoseRefreshResult
 import com.neon.ascent.core.domain.glucose.GlucoseRepository
+import com.neon.ascent.core.domain.glucose.GlucoseSubject
 import com.neon.ascent.core.domain.glucose.NightscoutFallbackFailureReason
 import com.neon.ascent.core.domain.glucose.NightscoutFallbackPreferences
 import com.neon.ascent.core.domain.glucose.NightscoutFallbackSettings
@@ -105,11 +106,17 @@ class GlucoseViewModel internal constructor(
         val tokenReentryPending: Boolean,
     )
 
+    private data class SubjectUiAuxiliary(
+        val activeSubject: GlucoseSubject,
+        val knownSubjects: List<GlucoseSubject>,
+    )
+
     private data class AuxiliaryState(
         val sync: SyncState,
         val lastSuccessfulPoll: Long?,
         val activeSource: GlucoseDataSource?,
         val nightscout: NightscoutUiAuxiliary,
+        val subject: SubjectUiAuxiliary,
     )
 
     private val alarmStateMutex = Mutex()
@@ -139,17 +146,29 @@ class GlucoseViewModel internal constructor(
         )
     }
 
+    private val subjectAuxiliaryFlow: Flow<SubjectUiAuxiliary> = combine(
+        glucoseRepository.observeActiveSubject(),
+        glucoseRepository.observeSubjects(),
+    ) { activeSubject, knownSubjects ->
+        SubjectUiAuxiliary(
+            activeSubject = activeSubject,
+            knownSubjects = knownSubjects,
+        )
+    }
+
     private val auxiliaryFlow: Flow<AuxiliaryState> = combine(
         syncState,
         glucoseRepository.lastSuccessfulPoll,
         glucoseRepository.activeSource,
         nightscoutAuxiliaryFlow,
-    ) { sync, lastPoll, activeSource, nsAux ->
+        subjectAuxiliaryFlow,
+    ) { sync, lastPoll, activeSource, nsAux, subjectAux ->
         AuxiliaryState(
             sync = sync,
             lastSuccessfulPoll = lastPoll,
             activeSource = activeSource,
             nightscout = nsAux,
+            subject = subjectAux,
         )
     }
 
@@ -235,6 +254,8 @@ class GlucoseViewModel internal constructor(
             nightscoutConnectionState = effectiveNightscoutConnectionState,
             nightscoutTokenReentryNeeded = nightscoutTokenReentryNeeded,
             activeSource = aux.activeSource ?: latest?.source,
+            activeSubject = aux.subject.activeSubject,
+            knownSubjects = aux.subject.knownSubjects,
         )
     }.stateIn(
         scope = viewModelScope,

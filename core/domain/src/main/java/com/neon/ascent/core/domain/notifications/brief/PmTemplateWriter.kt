@@ -46,7 +46,7 @@ object PmTemplateWriter {
         val seed = vitals.seed
         val needStr = formatHoursMinutes(vitals.needMin)
 
-        return when {
+        val baseLine = when {
             chargeNow != null && seed != null && (seed - chargeNow) >= 30 -> {
                 val delta = seed - chargeNow
                 "Tank dropped $delta from this morning’s seed. Sleep soon if you still want $needStr."
@@ -61,6 +61,7 @@ object PmTemplateWriter {
                 "Target lights-out at ${facts.schedule.lightsOut} to meet $needStr sleep need."
             }
         }
+        return listOfNotNull(baseLine, facts.glucoseClause?.shadeClauseText).joinToString("\n")
     }
 
     private fun buildCardBody(facts: BriefFacts, stance: BriefStance): String {
@@ -75,7 +76,7 @@ object PmTemplateWriter {
 
         val line3 = "Evening stance: $stance."
 
-        return listOf(line1, line2, line3).joinToString("\n")
+        return listOfNotNull(line1, line2, line3, facts.glucoseClause?.cardClauseText).joinToString("\n")
     }
 
     private fun formatHoursMinutes(totalMinutes: Long): String {

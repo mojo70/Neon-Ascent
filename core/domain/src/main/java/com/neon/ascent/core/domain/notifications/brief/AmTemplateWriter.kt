@@ -38,13 +38,18 @@ object AmTemplateWriter {
         // 3. Directive Clause (optional)
         val directiveClauseText = facts.directiveClause?.clauseText
 
-        // 4. Lift Phrase (if top set present)
+        // 4. Glucose Clause (optional, facts-first; shade drops least important detail)
+        val glucoseCardClauseText = facts.glucoseClause?.cardClauseText
+        val glucoseShadeClauseText = facts.glucoseClause?.shadeClauseText
+
+        // 5. Lift Phrase (if top set present)
         val liftPhrase = buildLiftPhrase(lastSession)
 
         // Card Body
         val cardLines = listOfNotNull(
             cardSleepPhrase?.let { "$it." },
             driverLine,
+            glucoseCardClauseText,
             directiveClauseText,
             liftPhrase
         )
@@ -59,7 +64,11 @@ object AmTemplateWriter {
         } else {
             driverLine
         }
-        val shadeBody = listOfNotNull(baseDriverText, directiveClauseText).joinToString("\n")
+        val shadeBody = listOfNotNull(
+            baseDriverText,
+            glucoseShadeClauseText,
+            directiveClauseText
+        ).joinToString("\n")
 
         // Actions: OPEN OPS if session due; else OPEN DIRECTIVE if named Directive shown; else omit
         val actions = if (!nextSession.isWeeklyTargetMet) {

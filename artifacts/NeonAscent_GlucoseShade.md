@@ -66,6 +66,8 @@ This pack only:
 
 If any new preference is added (e.g. “include glucose in Neural Brief” toggle), include it in the next payload. If none, document that no change is required.
 
+**Status:** No backup/P2P payload change is required. No new preferences or DataStore keys were introduced by this pack. All state consumed by `GlucoseClauseResolver` and `DeckGlucoseCard` (`BriefPreferencesDataStore`, `FollowerPreferencesDataStore.alarmRule`, `glucoseFollowerEnabled`, `activeSubject`, `glucose_subjects`, and `glucose_readings`) is already exported and restored through the existing single restore path in `FullDataBackupRepositoryImpl`.
+
 ---
 
 **Next:** Glucose Neural Brief & DECK Shade Gemini Prompt Pack (local only)

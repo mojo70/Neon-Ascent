@@ -5,9 +5,15 @@ import android.location.Location
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.neon.ascent.core.data.datastore.BriefPreferencesDataStore
+import com.neon.ascent.core.data.datastore.FollowerPreferencesDataStore
 import com.neon.ascent.core.data.local.dao.InsightDao
 import com.neon.ascent.core.data.local.entity.ActionEventEntity
 import com.neon.ascent.core.data.processor.InsightProjectionProcessor
+import com.neon.ascent.core.domain.glucose.GlucoseReading
+import com.neon.ascent.core.domain.glucose.GlucoseRepository
+import com.neon.ascent.core.domain.glucose.GlucoseSubject
+import com.neon.ascent.core.domain.notifications.brief.BriefGlucoseSnapshotResolver
+import com.neon.ascent.core.domain.notifications.models.BriefGlucoseClause
 import com.google.android.gms.location.FusedLocationProviderClient
 import com.google.android.gms.location.Priority
 import com.neon.ascent.data.local.BiohackingDao
@@ -86,7 +92,9 @@ class DashboardViewModel @Inject constructor(
     private val workoutRepository: WorkoutRepository,
     private val healthRepository: HealthRepository,
     private val ritesRepository: RitesRepository,
-    private val workoutPreferencesDataStore: com.neon.ascent.core.data.datastore.WorkoutPreferencesDataStore
+    private val workoutPreferencesDataStore: com.neon.ascent.core.data.datastore.WorkoutPreferencesDataStore,
+    private val glucoseRepository: GlucoseRepository,
+    private val followerPrefs: FollowerPreferencesDataStore
 ) : ViewModel() {
     val userCharacter: StateFlow<UserCharacter?> = characterRepository.getUserCharacter()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
@@ -211,6 +219,47 @@ class DashboardViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     val dismissedAltarNudgeDate: StateFlow<String?> = briefPrefs.dismissedAltarNudgeDate
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val briefGlucoseClause: StateFlow<BriefGlucoseClause?> = glucoseRepository.observeSubjects()
+        .flatMapLatest { subjects ->
+            if (subjects.isEmpty()) {
+                flowOf(null)
+            } else {
+                val perSubjectLatestFlow: Flow<List<Pair<GlucoseSubject, GlucoseReading?>>> =
+                    combine(
+                        subjects.map { subject ->
+                            glucoseRepository.observeLatestForSubject(subject.id).map { latest ->
+                                subject to latest
+                            }
+                        }
+                    ) { array -> array.toList() }
+
+                val clockTickFlow = flow {
+                    while (true) {
+                        emit(System.currentTimeMillis())
+                        delay(30_000L)
+                    }
+                }
+
+                combine(
+                    perSubjectLatestFlow,
+                    glucoseRepository.observeActiveSubject(),
+                    followerPrefs.glucoseFollowerEnabled,
+                    followerPrefs.alarmRule,
+                    clockTickFlow,
+                ) { pairs, activeSubject, followerEnabled, alarmRule, nowMillis ->
+                    BriefGlucoseSnapshotResolver.resolveFromPairs(
+                        subjectReadings = pairs,
+                        activeSubject = activeSubject,
+                        followerEnabled = followerEnabled,
+                        alarmRule = alarmRule,
+                        nowMillis = nowMillis,
+                    )
+                }
+            }
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     private val _dopamineEvent = MutableStateFlow<com.neon.ascent.core.common.DopamineEvent?>(null)

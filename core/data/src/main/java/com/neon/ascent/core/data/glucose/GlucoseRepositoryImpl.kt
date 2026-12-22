@@ -123,21 +123,24 @@ class GlucoseRepositoryImpl internal constructor(
 
     override fun observeLatest(): Flow<GlucoseReading?> =
         subjectStore.activeSubject.flatMapLatest { subject ->
-            combine(
-                glucoseDao.getLatestForSubject(subject.id),
-                _nightscoutTimestamps,
-                _shareTimestamps,
-                provenanceStore.provenance,
-            ) { entity, nightscoutTimestamps, shareTimestamps, persisted ->
-                if (_activeSource.value == null && persisted.activeSource != null) {
-                    _activeSource.value = persisted.activeSource
-                }
-                entity?.toDomainWithSource(
-                    nightscoutTimestamps = nightscoutTimestamps,
-                    shareTimestamps = shareTimestamps,
-                    persisted = persisted,
-                )
+            observeLatestForSubject(subject.id)
+        }
+
+    override fun observeLatestForSubject(subjectId: String): Flow<GlucoseReading?> =
+        combine(
+            glucoseDao.getLatestForSubject(subjectId),
+            _nightscoutTimestamps,
+            _shareTimestamps,
+            provenanceStore.provenance,
+        ) { entity, nightscoutTimestamps, shareTimestamps, persisted ->
+            if (_activeSource.value == null && persisted.activeSource != null) {
+                _activeSource.value = persisted.activeSource
             }
+            entity?.toDomainWithSource(
+                nightscoutTimestamps = nightscoutTimestamps,
+                shareTimestamps = shareTimestamps,
+                persisted = persisted,
+            )
         }
 
     override fun observeHistory(sinceTimestampMillis: Long): Flow<List<GlucoseReading>> =

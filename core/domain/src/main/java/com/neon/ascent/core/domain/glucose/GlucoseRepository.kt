@@ -54,6 +54,13 @@ interface GlucoseRepository {
     fun observeLatest(): Flow<GlucoseReading?>
 
     /**
+     * Observes the most recent persisted glucose reading strictly for [subjectId],
+     * or `null` if none exist.
+     */
+    fun observeLatestForSubject(subjectId: String): Flow<GlucoseReading?> =
+        observeLatest().map { reading -> reading?.takeIf { it.subjectId == subjectId } }
+
+    /**
      * Observes persisted readings for the active subject at or after [sinceTimestampMillis]
      * (UTC epoch millis), newest first, including both Dexcom Share and Nightscout-mapped readings.
      */

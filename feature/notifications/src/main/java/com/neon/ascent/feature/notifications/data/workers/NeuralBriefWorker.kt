@@ -225,6 +225,11 @@ class NeuralBriefWorker @AssistedInject constructor(
     private fun validatePolish(polished: String, draft: String, facts: BriefFacts): Boolean {
         if (!BriefCopyValidator.isValid(polished, facts)) return false
 
+        val glucoseShadeClause = facts.glucoseClause?.shadeClauseText
+        if (glucoseShadeClause != null && !polished.contains(glucoseShadeClause)) {
+            return false
+        }
+
         val draftNumbers = extractNumbers(draft)
         val polishedNumbers = extractNumbers(polished)
         
