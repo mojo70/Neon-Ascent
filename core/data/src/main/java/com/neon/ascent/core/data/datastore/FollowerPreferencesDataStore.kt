@@ -6,9 +6,12 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.neon.ascent.core.domain.alarm.AlarmRule
 import com.neon.ascent.core.domain.glucose.GlucoseAlarmPreferences
+import com.neon.ascent.core.domain.glucose.NightscoutFallbackPreferences
+import com.neon.ascent.core.domain.glucose.NightscoutFallbackSettings
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -20,12 +23,13 @@ private val Context.followerDataStore: DataStore<Preferences> by preferencesData
 )
 
 /**
- * Persists Dexcom follower runtime state and alarm rule configuration in Preferences DataStore.
+ * Persists Dexcom follower runtime state, alarm rule configuration, and non-secret Nightscout
+ * fallback preferences in Preferences DataStore.
  */
 @Singleton
 class FollowerPreferencesDataStore @Inject constructor(
     @param:ApplicationContext private val context: Context,
-) : GlucoseAlarmPreferences {
+) : GlucoseAlarmPreferences, NightscoutFallbackPreferences {
     private object Keys {
         val GLUCOSE_FOLLOWER_ENABLED = booleanPreferencesKey("glucose_follower_enabled")
         val HIGH_THRESHOLD = intPreferencesKey("alarm_high_threshold")
@@ -34,6 +38,9 @@ class FollowerPreferencesDataStore @Inject constructor(
         val NO_DATA_TIMEOUT_MINUTES = intPreferencesKey("alarm_no_data_timeout_minutes")
         val ALARMS_ENABLED = booleanPreferencesKey("alarm_enabled")
         val SNOOZE_MINUTES = intPreferencesKey("alarm_snooze_minutes")
+        val NIGHTSCOUT_FALLBACK_ENABLED = booleanPreferencesKey("nightscout_fallback_enabled")
+        val NIGHTSCOUT_BASE_URL = stringPreferencesKey("nightscout_base_url")
+        val NIGHTSCOUT_STALE_THRESHOLD_MINUTES = intPreferencesKey("nightscout_stale_threshold_minutes")
     }
 
     private val dataStore = context.followerDataStore
@@ -60,6 +67,24 @@ class FollowerPreferencesDataStore @Inject constructor(
         (prefs[Keys.SNOOZE_MINUTES] ?: DEFAULT_SNOOZE_MINUTES).coerceAtLeast(1)
     }
 
+    /** Emits the persisted non-secret [NightscoutFallbackSettings] (disabled by default). */
+    override val nightscoutSettings: Flow<NightscoutFallbackSettings> = dataStore.data.map { prefs ->
+        val defaults = NightscoutFallbackSettings()
+        val storedUrl = prefs[Keys.NIGHTSCOUT_BASE_URL].orEmpty().trim()
+        val storedThreshold = (
+            prefs[Keys.NIGHTSCOUT_STALE_THRESHOLD_MINUTES]
+                ?: defaults.staleThresholdMinutes
+            ).coerceIn(
+            NightscoutFallbackSettings.MIN_STALE_THRESHOLD_MINUTES,
+            NightscoutFallbackSettings.MAX_STALE_THRESHOLD_MINUTES,
+        )
+        NightscoutFallbackSettings(
+            enabled = prefs[Keys.NIGHTSCOUT_FALLBACK_ENABLED] ?: defaults.enabled,
+            baseUrl = storedUrl,
+            staleThresholdMinutes = storedThreshold,
+        )
+    }
+
     suspend fun setGlucoseFollowerEnabled(enabled: Boolean) {
         dataStore.edit { prefs ->
             prefs[Keys.GLUCOSE_FOLLOWER_ENABLED] = enabled
@@ -79,6 +104,16 @@ class FollowerPreferencesDataStore @Inject constructor(
     override suspend fun setSnoozeMinutes(minutes: Int) {
         dataStore.edit { prefs ->
             prefs[Keys.SNOOZE_MINUTES] = minutes.coerceAtLeast(1)
+        }
+    }
+
+    override suspend fun setNightscoutSettings(settings: NightscoutFallbackSettings) {
+        val cleanUrl = settings.baseUrl.trim()
+        val clampedThreshold = settings.clampedStaleThresholdMinutes
+        dataStore.edit { prefs ->
+            prefs[Keys.NIGHTSCOUT_FALLBACK_ENABLED] = settings.enabled && cleanUrl.isNotBlank()
+            prefs[Keys.NIGHTSCOUT_BASE_URL] = cleanUrl
+            prefs[Keys.NIGHTSCOUT_STALE_THRESHOLD_MINUTES] = clampedThreshold
         }
     }
 

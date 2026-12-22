@@ -1,101 +1,178 @@
 package com.neon.ascent.core.data.glucose
 
 import android.util.Log
+import com.neon.ascent.core.domain.glucose.GlucoseDataSource
 import com.neon.ascent.core.domain.glucose.GlucoseReading
 import com.neon.ascent.core.domain.glucose.GlucoseRefreshFailureReason
 import com.neon.ascent.core.domain.glucose.GlucoseRefreshResult
 import com.neon.ascent.core.domain.glucose.GlucoseRepository
+import com.neon.ascent.core.domain.glucose.GlucoseSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Room-backed [GlucoseRepository] implementation synchronized from [ShareApiClient].
+ * Room-backed [GlucoseRepository] implementation synchronized from primary [ShareSource]
+ * with optional [NightscoutSource] fallback.
  *
- * Room is the single source of truth for all observations and history queries.
+ * Strategy:
+ * 1. Always prefer Dexcom Share.
+ * 2. When Nightscout fallback is enabled and configured, query Nightscout only if Share fails
+ *    or Share's newest reading is missing / older than the configured stale threshold.
+ * 3. Persist and emit the best available reading (Share wins ties) with a [GlucoseDataSource]
+ *    provenance flag.
+ *
+ * Room remains the single source of truth for all observations and history queries.
  * Concurrent [refresh] calls are serialized to avoid duplicate re-authentication storms.
- * Tracks [lastSuccessfulPoll] and returns [GlucoseRefreshResult] so callers can distinguish
- * new readings, no new data, and request failures.
  */
 @Singleton
 class GlucoseRepositoryImpl internal constructor(
-    private val shareApiClient: ShareApiClient,
+    private val primarySource: GlucoseSource,
     private val glucoseDao: GlucoseDao,
-    private val credentialStore: DexcomCredentialStore,
+    private val fallbackSource: GlucoseSource? = null,
+    private val fallbackConfigProvider: NightscoutFallbackConfigProvider = DisabledNightscoutFallbackConfigProvider(),
     private val nowMillis: () -> Long = System::currentTimeMillis
 ) : GlucoseRepository {
 
-    @Inject
-    constructor(
+    internal constructor(
         shareApiClient: ShareApiClient,
         glucoseDao: GlucoseDao,
-        credentialStore: DexcomCredentialStore
+        credentialStore: DexcomCredentialStore,
+        nowMillis: () -> Long = System::currentTimeMillis
     ) : this(
-        shareApiClient = shareApiClient,
+        primarySource = ShareSource(shareApiClient, credentialStore),
         glucoseDao = glucoseDao,
-        credentialStore = credentialStore,
+        fallbackSource = null,
+        fallbackConfigProvider = DisabledNightscoutFallbackConfigProvider(),
+        nowMillis = nowMillis
+    )
+
+    @Inject
+    constructor(
+        shareSource: ShareSource,
+        nightscoutSource: NightscoutSource,
+        fallbackConfigProvider: NightscoutFallbackConfigProvider,
+        glucoseDao: GlucoseDao
+    ) : this(
+        primarySource = shareSource,
+        glucoseDao = glucoseDao,
+        fallbackSource = nightscoutSource,
+        fallbackConfigProvider = fallbackConfigProvider,
         nowMillis = System::currentTimeMillis
     )
 
     private val refreshMutex = Mutex()
     private val _lastSuccessfulPoll = MutableStateFlow<Long?>(null)
+    private val _activeSource = MutableStateFlow<GlucoseDataSource?>(null)
+    private val _nightscoutTimestamps = MutableStateFlow<Set<Long>>(emptySet())
 
     override val lastSuccessfulPoll: StateFlow<Long?> = _lastSuccessfulPoll.asStateFlow()
+    override val activeSource: StateFlow<GlucoseDataSource?> = _activeSource.asStateFlow()
 
     override fun observeLatest(): Flow<GlucoseReading?> =
-        glucoseDao.getLatest().map { entity -> entity?.toDomain() }
+        combine(glucoseDao.getLatest(), _nightscoutTimestamps) { entity, nightscoutTimestamps ->
+            entity?.toDomainWithSource(nightscoutTimestamps)
+        }
 
     override suspend fun getHistory(hours: Int): List<GlucoseReading> {
         if (hours <= 0) return emptyList()
         val sinceTimestamp = nowMillis() - hours.toLong() * MILLIS_PER_HOUR
-        return glucoseDao.getSince(sinceTimestamp).first().map { it.toDomain() }
+        val nightscoutTimestamps = _nightscoutTimestamps.value
+        return glucoseDao.getSince(sinceTimestamp).first().map { entity ->
+            entity.toDomainWithSource(nightscoutTimestamps)
+        }
     }
 
     override suspend fun refresh(): GlucoseRefreshResult = refreshMutex.withLock {
         try {
-            val cachedSessionId = credentialStore.getSessionId()
+            val shareResult = primarySource.fetchLatest()
+            val fallbackSettings = fallbackConfigProvider.getFallbackSettings()
+            val activeFallback = if (fallbackSettings.isActive) fallbackSource else null
 
-            val fetchResult = if (cachedSessionId != null) {
-                shareApiClient.getLatestReadings(
-                    sessionId = cachedSessionId,
-                    minutes = DEFAULT_FETCH_MINUTES,
-                    maxCount = DEFAULT_MAX_COUNT,
-                    reauthenticate = {
-                        logDebug("Cached Dexcom Share session expired; re-authenticating once")
-                        credentialStore.clearSession()
-                        establishSession()
-                    }
-                )
-            } else {
-                val freshSessionId = establishSession().getOrElse { authError ->
-                    return@withLock mapFailure(authError)
+            if (shareResult.isSuccess) {
+                val shareReadings = shareResult.getOrThrow()
+                    .map { it.copy(source = GlucoseDataSource.SHARE) }
+                val bestShareTimestamp = shareReadings.maxOfOrNull { it.timestamp }
+                val staleThresholdMillis =
+                    fallbackSettings.clampedStaleThresholdMinutes.toLong() * MILLIS_PER_MINUTE
+                val isShareStale = bestShareTimestamp == null ||
+                    (nowMillis() - bestShareTimestamp) > staleThresholdMillis
+
+                if (!isShareStale || activeFallback == null) {
+                    return@withLock handleSuccessfulFetch(
+                        readings = shareReadings,
+                        winningSource = GlucoseDataSource.SHARE
+                    )
                 }
-                shareApiClient.getLatestReadings(
-                    sessionId = freshSessionId,
-                    minutes = DEFAULT_FETCH_MINUTES,
-                    maxCount = DEFAULT_MAX_COUNT
+
+                logDebug("Dexcom Share reading missing or stale; attempting Nightscout fallback")
+                val nightscoutResult = activeFallback.fetchLatest()
+                if (nightscoutResult.isSuccess) {
+                    val nightscoutReadings = nightscoutResult.getOrThrow()
+                        .map { it.copy(source = GlucoseDataSource.NIGHTSCOUT) }
+                    val bestNightscoutTimestamp = nightscoutReadings.maxOfOrNull { it.timestamp }
+
+                    if (bestNightscoutTimestamp != null &&
+                        (bestShareTimestamp == null || bestNightscoutTimestamp > bestShareTimestamp)
+                    ) {
+                        val merged = mergeReadingsPreferringShare(
+                            shareReadings = shareReadings,
+                            nightscoutReadings = nightscoutReadings
+                        )
+                        return@withLock handleSuccessfulFetch(
+                            readings = merged,
+                            winningSource = GlucoseDataSource.NIGHTSCOUT
+                        )
+                    }
+                } else {
+                    val nsError = nightscoutResult.exceptionOrNull()
+                    logWarn(
+                        "Nightscout fallback failed while Share was stale " +
+                            "(${nsError?.javaClass?.simpleName}); keeping Share result"
+                    )
+                }
+
+                return@withLock handleSuccessfulFetch(
+                    readings = shareReadings,
+                    winningSource = GlucoseDataSource.SHARE
                 )
             }
 
-            fetchResult.fold(
-                onSuccess = { readings ->
-                    handleSuccessfulFetch(readings)
-                },
-                onFailure = { error ->
-                    if (error is ShareApiException.SessionExpiredException) {
-                        credentialStore.clearSession()
-                    }
-                    mapFailure(error)
-                }
+            val shareError = shareResult.exceptionOrNull()
+                ?: IllegalStateException("Dexcom Share request failed")
+
+            if (activeFallback == null) {
+                return@withLock mapFailure(shareError)
+            }
+
+            logWarn(
+                "Dexcom Share failed (${shareError.javaClass.simpleName}); attempting Nightscout fallback"
             )
+            val nightscoutResult = activeFallback.fetchLatest()
+            if (nightscoutResult.isSuccess) {
+                val nightscoutReadings = nightscoutResult.getOrThrow()
+                    .map { it.copy(source = GlucoseDataSource.NIGHTSCOUT) }
+                if (nightscoutReadings.isNotEmpty()) {
+                    return@withLock handleSuccessfulFetch(
+                        readings = nightscoutReadings,
+                        winningSource = GlucoseDataSource.NIGHTSCOUT
+                    )
+                }
+                logWarn("Nightscout fallback returned no readings after Dexcom Share failure")
+            } else {
+                val nsError = nightscoutResult.exceptionOrNull()
+                logWarn("Nightscout fallback also failed (${nsError?.javaClass?.simpleName})")
+            }
+
+            mapFailure(shareError)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -108,7 +185,23 @@ class GlucoseRepositoryImpl internal constructor(
         }
     }
 
-    private suspend fun handleSuccessfulFetch(readings: List<GlucoseReading>): GlucoseRefreshResult {
+    private fun mergeReadingsPreferringShare(
+        shareReadings: List<GlucoseReading>,
+        nightscoutReadings: List<GlucoseReading>
+    ): List<GlucoseReading> {
+        val byTimestamp = LinkedHashMap<Long, GlucoseReading>(
+            shareReadings.size + nightscoutReadings.size
+        )
+        nightscoutReadings.forEach { reading -> byTimestamp[reading.timestamp] = reading }
+        // Share overwrites on timestamp tie so primary Share readings remain preferred.
+        shareReadings.forEach { reading -> byTimestamp[reading.timestamp] = reading }
+        return byTimestamp.values.sortedByDescending { it.timestamp }
+    }
+
+    private suspend fun handleSuccessfulFetch(
+        readings: List<GlucoseReading>,
+        winningSource: GlucoseDataSource
+    ): GlucoseRefreshResult {
         val previousLatestTimestamp = glucoseDao.getLatest().first()?.timestamp
         val polledAt = nowMillis()
 
@@ -117,8 +210,10 @@ class GlucoseRepositoryImpl internal constructor(
         }
         val cutoff = polledAt - RETENTION_MILLIS
         glucoseDao.deleteOlderThan(cutoff)
+        updateSourceProvenance(readings, cutoff)
 
         _lastSuccessfulPoll.value = polledAt
+        _activeSource.value = winningSource
 
         val newReadings = if (previousLatestTimestamp == null) {
             readings
@@ -131,53 +226,40 @@ class GlucoseRepositoryImpl internal constructor(
             GlucoseRefreshResult.NewData(
                 latestReading = newestReading,
                 newReadingCount = newReadings.size,
-                polledAtMillis = polledAt
+                polledAtMillis = polledAt,
+                source = winningSource
             )
         } else {
-            GlucoseRefreshResult.NoNewData(polledAtMillis = polledAt)
+            GlucoseRefreshResult.NoNewData(
+                polledAtMillis = polledAt,
+                source = winningSource
+            )
         }
     }
 
-    /**
-     * Establishes a new Dexcom Share session ID using stored credentials.
-     * Reuses a cached `accountId` when present, falling back to full two-step authentication.
-     */
-    private suspend fun establishSession(): Result<String> {
-        val username = credentialStore.getUsername()
-        val password = credentialStore.getPassword()
-        if (username.isNullOrBlank() || password.isNullOrBlank()) {
-            return Result.failure(
-                ShareApiException.AuthenticationException(
-                    message = "Dexcom Share credentials are not configured"
-                )
-            )
-        }
+    private fun updateSourceProvenance(readings: List<GlucoseReading>, cutoffMillis: Long) {
+        val updated = _nightscoutTimestamps.value
+            .filterTo(HashSet()) { it >= cutoffMillis }
 
-        val cachedAccountId = credentialStore.getAccountId()
-        if (cachedAccountId != null) {
-            val loginResult = shareApiClient.login(cachedAccountId, password)
-            if (loginResult.isSuccess) {
-                val sessionId = loginResult.getOrThrow()
-                credentialStore.saveSessionId(sessionId)
-                return Result.success(sessionId)
+        for (reading in readings) {
+            if (reading.source == GlucoseDataSource.NIGHTSCOUT) {
+                updated.add(reading.timestamp)
+            } else {
+                updated.remove(reading.timestamp)
             }
-
-            val loginError = loginResult.exceptionOrNull()
-            if (loginError !is ShareApiException.AuthenticationException) {
-                return Result.failure(loginError ?: IllegalStateException("Login failed"))
-            }
-            logDebug("Cached accountId login failed; running full two-step authentication")
         }
+        _nightscoutTimestamps.value = updated
+    }
 
-        val accountId = shareApiClient.authenticate(username, password)
-            .getOrElse { error -> return Result.failure(error) }
-        credentialStore.saveAccountId(accountId)
-
-        val sessionId = shareApiClient.login(accountId, password)
-            .getOrElse { error -> return Result.failure(error) }
-        credentialStore.saveSessionId(sessionId)
-
-        return Result.success(sessionId)
+    private fun GlucoseReadingEntity.toDomainWithSource(
+        nightscoutTimestamps: Set<Long>
+    ): GlucoseReading {
+        val source = if (timestamp in nightscoutTimestamps) {
+            GlucoseDataSource.NIGHTSCOUT
+        } else {
+            GlucoseDataSource.SHARE
+        }
+        return toDomain().copy(source = source)
     }
 
     private fun mapFailure(error: Throwable): GlucoseRefreshResult.RequestFailed {
@@ -199,8 +281,9 @@ class GlucoseRepositoryImpl internal constructor(
             else -> GlucoseRefreshFailureReason.UNKNOWN
         }
 
-        val safeMessage = ShareApiClient.sanitizeSensitiveText(
-            error.message?.takeIf { it.isNotBlank() } ?: "Dexcom Share request failed"
+        val rawMessage = error.message?.takeIf { it.isNotBlank() } ?: "Dexcom Share request failed"
+        val safeMessage = NightscoutSource.sanitizeSensitiveText(
+            ShareApiClient.sanitizeSensitiveText(rawMessage)
         )
         return GlucoseRefreshResult.RequestFailed(
             reason = reason,
@@ -210,18 +293,27 @@ class GlucoseRepositoryImpl internal constructor(
     }
 
     private fun logDebug(message: String) {
-        runCatching { Log.d(TAG, ShareApiClient.sanitizeSensitiveText(message)) }
+        runCatching {
+            Log.d(
+                TAG,
+                NightscoutSource.sanitizeSensitiveText(ShareApiClient.sanitizeSensitiveText(message))
+            )
+        }
     }
 
     private fun logWarn(message: String) {
-        runCatching { Log.w(TAG, ShareApiClient.sanitizeSensitiveText(message)) }
+        runCatching {
+            Log.w(
+                TAG,
+                NightscoutSource.sanitizeSensitiveText(ShareApiClient.sanitizeSensitiveText(message))
+            )
+        }
     }
 
     companion object {
         private const val TAG = "GlucoseRepositoryImpl"
-        private const val DEFAULT_FETCH_MINUTES = 60
-        private const val DEFAULT_MAX_COUNT = 12
-        private const val MILLIS_PER_HOUR = 60L * 60L * 1000L
+        private const val MILLIS_PER_MINUTE = 60L * 1000L
+        private const val MILLIS_PER_HOUR = 60L * MILLIS_PER_MINUTE
         private const val RETENTION_MILLIS = 7L * 24L * MILLIS_PER_HOUR
     }
 }

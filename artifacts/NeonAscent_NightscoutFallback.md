@@ -70,12 +70,12 @@ Secure storage for the token. Clear error states in UI when Nightscout is unreac
 
 ## Backup & P2P
 
-Include Nightscout preferences in the next payload version:
-- URL
-- Enabled flag
-- Fallback age threshold
+Included in payload **v17** (`GlucosePreferencesBackupSection`) via the single export/restore pipeline (`FullDataBackupRepositoryImpl.exportBackupJson` / `restoreBackupJson`, shared by both file backup and P2P QR transfer):
+- `nightscoutUrl` (sanitized base URL; any embedded `?token=` query parameter or URL userinfo is stripped before export)
+- `nightscoutEnabled` (enabled flag)
+- `nightscoutFallbackAgeMinutes` (fallback age threshold, clamped to 5–60 min)
 
-Token is sensitive; document whether it is encrypted in backup or requires re-entry.
+**Token handling (Standing Rule #6 — No secrets):** The Nightscout API secret / access token stored in Android Keystore-backed `EncryptedNightscoutCredentialStore` is **intentionally excluded** from both file backups and P2P QR transfers and **requires re-entry** on the destination device after restore. Older v1–v16 payloads continue to restore cleanly without wiping existing Nightscout preferences.
 
 ## Out of Scope
 

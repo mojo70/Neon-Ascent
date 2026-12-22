@@ -7,12 +7,14 @@ package com.neon.ascent.core.domain.glucose
  * @property timestamp Reading timestamp in epoch milliseconds (UTC).
  * @property trend Direction and rate-of-change trend for this reading.
  * @property rawDt Optional raw Dexcom Share DT value (e.g. `"Date(1700000000000-0500)"`).
+ * @property source Upstream CGM provider that supplied this reading (for diagnostics/fallback display).
  */
 data class GlucoseReading(
     val value: Int,
     val timestamp: Long,
     val trend: Trend = Trend.None,
-    val rawDt: String? = null
+    val rawDt: String? = null,
+    val source: GlucoseDataSource = GlucoseDataSource.SHARE,
 )
 
 /**
@@ -43,6 +45,19 @@ enum class Trend(val arrow: String) {
                 "doubledown", "7" -> DoubleDown
                 else -> None
             }
+        }
+
+        /**
+         * Parses a Nightscout `direction` string and/or numeric `trend` code into a [Trend].
+         */
+        fun fromNightscoutValue(direction: String?, trend: String? = null): Trend {
+            val fromDirection = when (direction?.trim()?.lowercase()) {
+                "tripleup" -> DoubleUp
+                "tripledown" -> DoubleDown
+                else -> fromShareValue(direction)
+            }
+            if (fromDirection != None) return fromDirection
+            return fromShareValue(trend)
         }
     }
 }

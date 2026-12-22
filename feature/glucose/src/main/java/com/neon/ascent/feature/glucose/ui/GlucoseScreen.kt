@@ -86,6 +86,8 @@ import com.neon.ascent.core.domain.glucose.Trend
 import com.neon.ascent.feature.glucose.ui.components.AlarmControls
 import com.neon.ascent.feature.glucose.ui.components.GlucoseZone
 import com.neon.ascent.feature.glucose.ui.components.MiniGraph
+import com.neon.ascent.feature.glucose.ui.components.NightscoutSettingsCard
+import com.neon.ascent.feature.glucose.ui.components.NightscoutSettingsDialog
 import com.neon.ascent.feature.glucose.ui.components.ReadingCard
 import com.neon.ascent.feature.glucose.ui.components.formatLastSuccessfulPoll
 import com.neon.ascent.feature.glucose.ui.components.glucoseZoneColor
@@ -132,6 +134,12 @@ fun GlucoseScreen(
                 enabled = enabled,
             )
         },
+        onToggleNightscoutEnabled = viewModel::setNightscoutFallbackEnabled,
+        onSaveNightscoutSettings = viewModel::saveNightscoutSettings,
+        onTestNightscoutConnection = viewModel::testNightscoutConnection,
+        onRetryNightscoutTest = viewModel::testSavedNightscoutConnection,
+        onClearNightscoutSettings = viewModel::clearNightscoutSettings,
+        onResetNightscoutConnectionState = viewModel::resetNightscoutConnectionState,
         modifier = modifier,
     )
 }
@@ -160,11 +168,28 @@ internal fun GlucoseScreenContent(
     modifier: Modifier = Modifier,
     onTestAlarm: () -> Unit = {},
     onClearCredentials: () -> Unit = {},
+    onToggleNightscoutEnabled: (Boolean) -> Unit = {},
+    onSaveNightscoutSettings: (
+        baseUrl: String,
+        apiSecretInput: String?,
+        clearSecret: Boolean,
+        enabled: Boolean,
+        staleThresholdMinutes: Int,
+    ) -> Unit = { _, _, _, _, _ -> },
+    onTestNightscoutConnection: (
+        baseUrl: String,
+        apiSecretInput: String?,
+        clearSecret: Boolean,
+    ) -> Unit = { _, _, _ -> },
+    onRetryNightscoutTest: () -> Unit = {},
+    onClearNightscoutSettings: () -> Unit = {},
+    onResetNightscoutConnectionState: () -> Unit = {},
 ) {
     val theme = LocalNeonTheme.current
     var showThresholdDialog by remember { mutableStateOf(false) }
     var showStopConfirmDialog by remember { mutableStateOf(false) }
     var showCredentialsDialog by remember { mutableStateOf(false) }
+    var showNightscoutDialog by remember { mutableStateOf(false) }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -265,6 +290,16 @@ internal fun GlucoseScreenContent(
                     onConfigureCredentials = { showCredentialsDialog = true },
                 )
 
+                NightscoutSettingsCard(
+                    settings = uiState.nightscoutSettings,
+                    hasSavedSecret = uiState.hasNightscoutSecret,
+                    connectionState = uiState.nightscoutConnectionState,
+                    activeSource = uiState.activeSource,
+                    onToggleEnabled = onToggleNightscoutEnabled,
+                    onConfigureClick = { showNightscoutDialog = true },
+                    onRetryTest = onRetryNightscoutTest,
+                )
+
                 Spacer(modifier = Modifier.height(8.dp))
             }
         }
@@ -313,6 +348,37 @@ internal fun GlucoseScreenContent(
                 {
                     showCredentialsDialog = false
                     onClearCredentials()
+                }
+            } else {
+                null
+            },
+        )
+    }
+
+    if (showNightscoutDialog) {
+        NightscoutSettingsDialog(
+            initialSettings = uiState.nightscoutSettings,
+            hasExistingSecret = uiState.hasNightscoutSecret,
+            connectionState = uiState.nightscoutConnectionState,
+            onDismiss = {
+                showNightscoutDialog = false
+                onResetNightscoutConnectionState()
+            },
+            onTestConnection = onTestNightscoutConnection,
+            onSave = { baseUrl, apiSecretInput, clearSecret, enabled, staleMinutes ->
+                showNightscoutDialog = false
+                onSaveNightscoutSettings(
+                    baseUrl,
+                    apiSecretInput,
+                    clearSecret,
+                    enabled,
+                    staleMinutes,
+                )
+            },
+            onClearAll = if (uiState.nightscoutSettings.isConfigured || uiState.hasNightscoutSecret) {
+                {
+                    showNightscoutDialog = false
+                    onClearNightscoutSettings()
                 }
             } else {
                 null

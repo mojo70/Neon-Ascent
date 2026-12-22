@@ -48,6 +48,7 @@ import com.neon.ascent.core.common.LocalNeonTheme
 import com.neon.ascent.core.common.NeonThemeData
 import com.neon.ascent.core.common.VisualMode
 import com.neon.ascent.core.domain.alarm.AlarmRule
+import com.neon.ascent.core.domain.glucose.GlucoseDataSource
 import com.neon.ascent.core.domain.glucose.GlucoseReading
 import com.neon.ascent.core.domain.glucose.Trend
 import com.neon.ascent.feature.glucose.ui.GlucoseReliabilityStatus
@@ -160,6 +161,8 @@ internal fun resolveDeckGlucosePresentation(
 
     val valueZone = classifyGlucoseZone(reading.value, uiState.rule)
     val ageText = formatReadingAge(reading.timestamp, nowMillis)
+    val isViaNightscout = reading.source == GlucoseDataSource.NIGHTSCOUT
+    val ageWithSource = if (isViaNightscout) "$ageText · via Nightscout" else ageText
     val stale = isReadingStale(reading, uiState.rule, nowMillis)
     val trendSpoken = trendAccessibilityDescription(reading.trend)
     val isShareOffline = uiState.isFollowing &&
@@ -175,7 +178,7 @@ internal fun resolveDeckGlucosePresentation(
         !uiState.isFollowing -> {
             badgeLabel = "NOT FOLLOWING"
             badgeZone = GlucoseZone.NO_DATA
-            secondaryText = ageText
+            secondaryText = ageWithSource
             isWarningSecondary = false
             isMutedReading = true
         }
@@ -183,7 +186,7 @@ internal fun resolveDeckGlucosePresentation(
         isShareOffline -> {
             badgeLabel = "SHARE OFFLINE"
             badgeZone = GlucoseZone.OUT_OF_RANGE
-            secondaryText = ageText
+            secondaryText = ageWithSource
             isWarningSecondary = true
             isMutedReading = false
         }
@@ -199,7 +202,7 @@ internal fun resolveDeckGlucosePresentation(
         else -> {
             badgeLabel = statusLabelFor(reading, uiState.rule)
             badgeZone = valueZone
-            secondaryText = ageText
+            secondaryText = ageWithSource
             isWarningSecondary = false
             isMutedReading = false
         }
@@ -211,6 +214,7 @@ internal fun resolveDeckGlucosePresentation(
         stale -> "stale reading"
         else -> badgeLabel.lowercase()
     }
+    val sourceSpoken = if (isViaNightscout) ", via Nightscout" else ""
 
     return DeckGlucosePresentation(
         valueText = reading.value.toString(),
@@ -222,7 +226,7 @@ internal fun resolveDeckGlucosePresentation(
         badgeZone = badgeZone,
         isWarningSecondary = isWarningSecondary,
         isMutedReading = isMutedReading,
-        accessibilitySummary = "Glucose ${reading.value} milligrams per deciliter, $trendSpoken, $statusSpoken, $ageText",
+        accessibilitySummary = "Glucose ${reading.value} milligrams per deciliter, $trendSpoken, $statusSpoken, $ageText$sourceSpoken",
     )
 }
 

@@ -12,11 +12,13 @@ sealed interface GlucoseRefreshResult {
         val latestReading: GlucoseReading,
         val newReadingCount: Int,
         val polledAtMillis: Long,
+        val source: GlucoseDataSource = GlucoseDataSource.SHARE,
     ) : GlucoseRefreshResult
 
-    /** Poll succeeded, but Dexcom Share returned no readings newer than already stored data. */
+    /** Poll succeeded, but the source returned no readings newer than already stored data. */
     data class NoNewData(
         val polledAtMillis: Long,
+        val source: GlucoseDataSource = GlucoseDataSource.SHARE,
     ) : GlucoseRefreshResult
 
     /** Poll failed due to network timeout/I/O error, authentication/session error, or server fault. */

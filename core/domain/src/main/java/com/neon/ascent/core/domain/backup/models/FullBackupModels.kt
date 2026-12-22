@@ -75,7 +75,7 @@ data class RestoreResult(
 )
 
 data class NeonAscentBackupPayload(
-    val version: Int = 16,
+    val version: Int = 17,
     val exportedAt: String,
     val appVersion: String = "1.0",
     val workoutPayload: WorkoutBackupSection? = null,
@@ -562,13 +562,18 @@ data class PreferencesBackupSection(
 )
 
 /**
- * Backup section for Glucose follower preferences (introduced in payload v16).
+ * Backup section for Glucose follower preferences (introduced in payload v16; Nightscout fallback
+ * fields added in payload v17).
  *
  * Security policy (Standing Rule #6 — No secrets):
- * Dexcom Share credentials (username, password, cached accountId, and sessionId stored in
- * Android Keystore-backed `EncryptedDexcomCredentialStore`) are intentionally excluded from
- * both file backups and P2P QR migrations and must be re-entered on the destination device
- * after restore.
+ * - Dexcom Share credentials (username, password, cached accountId, and sessionId stored in
+ *   Android Keystore-backed `EncryptedDexcomCredentialStore`) are intentionally excluded from
+ *   both file backups and P2P QR migrations and require re-entry on the destination device.
+ * - Nightscout API secret / access token (stored in Android Keystore-backed
+ *   `EncryptedNightscoutCredentialStore`, as well as any `?token=` query parameter or URL userinfo)
+ *   is intentionally excluded from backups and P2P QR transfers and requires re-entry on the
+ *   destination device after restore. Only the sanitized Nightscout base URL, enabled flag, and
+ *   fallback age threshold are backed up.
  */
 data class GlucosePreferencesBackupSection(
     val highThreshold: Int = 180,
@@ -577,7 +582,10 @@ data class GlucosePreferencesBackupSection(
     val noDataTimeoutMinutes: Int = 20,
     val alarmsEnabled: Boolean = true,
     val glucoseFollowerEnabled: Boolean = false,
-    val snoozeMinutes: Int? = 15
+    val snoozeMinutes: Int? = 15,
+    val nightscoutUrl: String? = null,
+    val nightscoutEnabled: Boolean? = null,
+    val nightscoutFallbackAgeMinutes: Int? = null
 )
 
 data class RitesBackupSection(

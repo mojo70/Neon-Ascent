@@ -2,7 +2,11 @@ package com.neon.ascent.core.data
 
 import com.neon.ascent.core.data.glucose.DexcomCredentialStore
 import com.neon.ascent.core.data.glucose.EncryptedDexcomCredentialStore
+import com.neon.ascent.core.data.glucose.EncryptedNightscoutCredentialStore
 import com.neon.ascent.core.data.glucose.GlucoseRepositoryImpl
+import com.neon.ascent.core.data.glucose.NightscoutCredentialStore
+import com.neon.ascent.core.data.glucose.NightscoutFallbackConfigProvider
+import com.neon.ascent.core.data.glucose.StoredNightscoutFallbackConfigProvider
 import com.neon.ascent.core.data.repository.AscensionRepositoryImpl
 import com.neon.ascent.core.data.repository.BiomarkerRepositoryImpl
 import com.neon.ascent.core.data.repository.ChronicleRepositoryImpl
@@ -141,6 +145,18 @@ abstract class DataModule {
     abstract fun bindDexcomCredentialStore(
         encryptedDexcomCredentialStore: EncryptedDexcomCredentialStore
     ): DexcomCredentialStore
+
+    @Binds
+    @Singleton
+    abstract fun bindNightscoutCredentialStore(
+        encryptedNightscoutCredentialStore: EncryptedNightscoutCredentialStore
+    ): NightscoutCredentialStore
+
+    @Binds
+    @Singleton
+    abstract fun bindNightscoutFallbackConfigProvider(
+        storedProvider: StoredNightscoutFallbackConfigProvider
+    ): NightscoutFallbackConfigProvider
 
     @Binds
     @Singleton

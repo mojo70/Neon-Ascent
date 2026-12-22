@@ -56,6 +56,8 @@ import kotlinx.coroutines.flow.firstOrNull
 import com.neon.ascent.core.data.datastore.BriefPreferencesDataStore
 import com.neon.ascent.core.data.datastore.DirectivePreferencesDataStore
 import com.neon.ascent.core.data.datastore.FollowerPreferencesDataStore
+import com.neon.ascent.core.data.glucose.NightscoutSource
+import com.neon.ascent.core.domain.glucose.NightscoutFallbackSettings
 import com.neon.ascent.core.data.datastore.HealthPreferencesDataStore
 import com.neon.ascent.core.data.datastore.WorkoutPreferencesDataStore
 import com.neon.ascent.core.data.local.dao.LibraryDao
@@ -1144,9 +1146,13 @@ class FullDataBackupRepositoryImpl @Inject constructor(
             )
         }
 
-        // Glucose follower preferences (v16). Dexcom Share credentials stay strictly excluded
-        // from backups and P2P transfers per Standing Rule #6 (re-entered after restore).
+        // Glucose follower & Nightscout fallback preferences (v16/v17).
+        // Security policy (Standing Rule #6 — No secrets): Dexcom Share credentials and the
+        // Nightscout API secret/token stay strictly excluded from backups and P2P transfers and
+        // require re-entry on the destination device after restore.
         val glucoseAlarmRule = followerPreferencesDataStore.alarmRule.first()
+        val nightscoutSettings = followerPreferencesDataStore.nightscoutSettings.first()
+        val sanitizedNightscoutUrl = NightscoutSource.stripUrlSecrets(nightscoutSettings.baseUrl)
         val glucosePreferencesSection = GlucosePreferencesBackupSection(
             highThreshold = glucoseAlarmRule.highThreshold,
             lowThreshold = glucoseAlarmRule.lowThreshold,
@@ -1154,11 +1160,14 @@ class FullDataBackupRepositoryImpl @Inject constructor(
             noDataTimeoutMinutes = glucoseAlarmRule.noDataTimeoutMinutes,
             alarmsEnabled = glucoseAlarmRule.enabled,
             glucoseFollowerEnabled = followerPreferencesDataStore.glucoseFollowerEnabled.first(),
-            snoozeMinutes = followerPreferencesDataStore.snoozeMinutes.first()
+            snoozeMinutes = followerPreferencesDataStore.snoozeMinutes.first(),
+            nightscoutUrl = sanitizedNightscoutUrl,
+            nightscoutEnabled = nightscoutSettings.enabled && sanitizedNightscoutUrl.isNotBlank(),
+            nightscoutFallbackAgeMinutes = nightscoutSettings.clampedStaleThresholdMinutes
         )
 
         val payload = NeonAscentBackupPayload(
-            version = 16,
+            version = 17,
             exportedAt = now,
             appVersion = "1.0",
             workoutPayload = workoutSection,
@@ -1186,7 +1195,7 @@ class FullDataBackupRepositoryImpl @Inject constructor(
 
         healthPreferencesDataStore.updateLastSyncTime()
         userPreferencesRepository.setLastBackupTimestamp(System.currentTimeMillis())
-        userPreferencesRepository.setLastBackupVersion(16)
+        userPreferencesRepository.setLastBackupVersion(17)
 
         return gson.toJson(payload)
     }
@@ -2400,9 +2409,11 @@ class FullDataBackupRepositoryImpl @Inject constructor(
                 }
             }
 
-            // Glucose follower preferences (v16). Older payloads (v1-v15) omit this section and
-            // leave existing glucose preferences untouched. Credentials are never restored here
-            // and require re-entry into EncryptedDexcomCredentialStore on the target device.
+            // Glucose follower & Nightscout fallback preferences (v16/v17).
+            // Older payloads (v1-v15) omit this section and leave existing preferences untouched;
+            // v16 payloads omit Nightscout fields and leave existing Nightscout settings untouched.
+            // Both Dexcom Share credentials and the Nightscout API secret/token are intentionally
+            // excluded and require re-entry into Keystore-backed storage on the destination device.
             payload.glucosePreferencesPayload?.let { glucose ->
                 val defaults = AlarmRule()
                 val urgentLow = if (glucose.urgentLowThreshold > 0) {
@@ -2437,6 +2448,27 @@ class FullDataBackupRepositoryImpl @Inject constructor(
                 followerPreferencesDataStore.setGlucoseFollowerEnabled(glucose.glucoseFollowerEnabled)
                 glucose.snoozeMinutes?.takeIf { it > 0 }?.let { snooze ->
                     followerPreferencesDataStore.setSnoozeMinutes(snooze)
+                }
+
+                val hasNightscoutFields = glucose.nightscoutUrl != null ||
+                    glucose.nightscoutEnabled != null ||
+                    glucose.nightscoutFallbackAgeMinutes != null
+                if (hasNightscoutFields) {
+                    val sanitizedUrl = NightscoutSource.stripUrlSecrets(glucose.nightscoutUrl.orEmpty())
+                    val fallbackAge = (
+                        glucose.nightscoutFallbackAgeMinutes
+                            ?: NightscoutFallbackSettings.DEFAULT_STALE_THRESHOLD_MINUTES
+                        ).coerceIn(
+                        NightscoutFallbackSettings.MIN_STALE_THRESHOLD_MINUTES,
+                        NightscoutFallbackSettings.MAX_STALE_THRESHOLD_MINUTES
+                    )
+                    followerPreferencesDataStore.setNightscoutSettings(
+                        NightscoutFallbackSettings(
+                            enabled = (glucose.nightscoutEnabled ?: false) && sanitizedUrl.isNotBlank(),
+                            baseUrl = sanitizedUrl,
+                            staleThresholdMinutes = fallbackAge
+                        )
+                    )
                 }
             }
 

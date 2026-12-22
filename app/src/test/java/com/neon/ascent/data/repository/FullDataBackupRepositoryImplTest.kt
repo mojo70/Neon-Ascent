@@ -1175,7 +1175,7 @@ class FullDataBackupRepositoryImplTest {
 
         // Export payload
         val exportedJson = repository.exportBackupJson(BackupScope())
-        assertTrue(exportedJson.contains("\"version\": 16"))
+        assertTrue(exportedJson.contains("\"version\": 17"))
         assertTrue(exportedJson.contains("\"settingsPayload\""))
         assertTrue(exportedJson.contains("\"operativeProfile\""))
         assertTrue(exportedJson.contains("V_Test"))
@@ -1256,7 +1256,7 @@ class FullDataBackupRepositoryImplTest {
         val json = repository.exportBackupJson(BackupScope())
         assertTrue("JSON should contain goalsPayload", json.contains("goalsPayload"))
         assertTrue("JSON should contain selfMapPayload", json.contains("selfMapPayload"))
-        assertTrue("JSON should contain version 16", json.contains("\"version\": 16"))
+        assertTrue("JSON should contain version 17", json.contains("\"version\": 17"))
 
         // Reset fake DAOs to test restore
         ascensionDao.directives.clear()
@@ -1657,7 +1657,7 @@ class FullDataBackupRepositoryImplTest {
         coreDatabase.fakeLibraryDao.insertHighlight(highlight)
 
         val exportedJson = repository.exportBackupJson(BackupScope())
-        assertTrue("JSON should contain version 16", exportedJson.contains("\"version\": 16"))
+        assertTrue("JSON should contain version 17", exportedJson.contains("\"version\": 17"))
         assertTrue("JSON should contain ritesPayload", exportedJson.contains("ritesPayload"))
         assertTrue("JSON should contain libraryPayload", exportedJson.contains("libraryPayload"))
         assertTrue("JSON should contain preferencesPayload", exportedJson.contains("preferencesPayload"))
@@ -1883,7 +1883,7 @@ class FullDataBackupRepositoryImplTest {
 
         // Act - export payload v11
         val exportedJson = repository.exportBackupJson(BackupScope())
-        assertTrue("JSON should contain version 16", exportedJson.contains("\"version\": 16"))
+        assertTrue("JSON should contain version 17", exportedJson.contains("\"version\": 17"))
         assertTrue("JSON should contain chronicle entry", exportedJson.contains("Daily Origin Day Card reflection note for backup v6"))
         assertTrue("JSON should contain dayLinks or localDate", exportedJson.contains("2026-10-23"))
 
@@ -1922,7 +1922,7 @@ class FullDataBackupRepositoryImplTest {
 
         val exportedJson = repository.exportBackupJson(BackupScope())
 
-        assertTrue("JSON should contain version 16", exportedJson.contains("\"version\": 16"))
+        assertTrue("JSON should contain version 17", exportedJson.contains("\"version\": 17"))
         assertTrue("JSON should contain dietPayload", exportedJson.contains("dietPayload"))
         assertTrue("JSON should contain activeDietId", exportedJson.contains("\"activeDietId\": \"cyber_cyclical_diet\""))
         assertTrue("JSON should contain preferredProteinGramsPerKg", exportedJson.contains("\"preferredProteinGramsPerKg\": 2.0"))
@@ -1963,7 +1963,7 @@ class FullDataBackupRepositoryImplTest {
 
         val exportedJson = repository.exportBackupJson(BackupScope())
 
-        assertTrue("JSON should contain version 16", exportedJson.contains("\"version\": 16"))
+        assertTrue("JSON should contain version 17", exportedJson.contains("\"version\": 17"))
         assertTrue("JSON should contain supplementPayload", exportedJson.contains("supplementPayload"))
         assertTrue("JSON should contain caffeine", exportedJson.contains("caffeine"))
         assertTrue("JSON should contain l_theanine", exportedJson.contains("l_theanine"))
@@ -2006,7 +2006,7 @@ class FullDataBackupRepositoryImplTest {
 
         val exportedJson = repository.exportBackupJson(BackupScope())
 
-        assertTrue("JSON should contain version 16", exportedJson.contains("\"version\": 16"))
+        assertTrue("JSON should contain version 17", exportedJson.contains("\"version\": 17"))
         assertTrue("JSON should contain biohackingProtocolPayload", exportedJson.contains("biohackingProtocolPayload"))
         assertTrue("JSON should contain finnish_sauna", exportedJson.contains("finnish_sauna"))
         assertTrue("JSON should contain cold_water_immersion", exportedJson.contains("cold_water_immersion"))
@@ -2167,7 +2167,7 @@ class FullDataBackupRepositoryImplTest {
         labsFocusDataStore.setLabsFocus(sampleFocus)
 
         val exportedJson = repository.exportBackupJson(BackupScope())
-        assertTrue(exportedJson.contains("\"version\":16") || exportedJson.contains("\"version\": 16"))
+        assertTrue(exportedJson.contains("\"version\":17") || exportedJson.contains("\"version\": 17"))
         assertTrue(exportedJson.contains("labsFocusPayload"))
         assertTrue(exportedJson.contains("LONGEVITY_HEALTHSPAN"))
 
@@ -2371,7 +2371,7 @@ class FullDataBackupRepositoryImplTest {
 
         // Export after import
         val exportedJson = repository.exportBackupJson(BackupScope(includeWorkout = true))
-        assertTrue(exportedJson.contains("\"version\":16") || exportedJson.contains("\"version\": 16"))
+        assertTrue(exportedJson.contains("\"version\":17") || exportedJson.contains("\"version\": 17"))
         assertTrue(exportedJson.contains("\"source\": \"HEAVY\"") || exportedJson.contains("\"source\":\"HEAVY\""))
         assertTrue(exportedJson.contains("heavyExerciseMappings"))
         assertTrue(exportedJson.contains("viking press"))
@@ -2491,8 +2491,8 @@ class FullDataBackupRepositoryImplTest {
         workoutPrefs.setPreferNativeOverHeavy(false)
         val exportedFalseJson = repository.exportBackupJson(BackupScope())
         assertTrue(
-            "JSON should contain version 16",
-            exportedFalseJson.contains("\"version\": 16") || exportedFalseJson.contains("\"version\":16")
+            "JSON should contain version 17",
+            exportedFalseJson.contains("\"version\": 17") || exportedFalseJson.contains("\"version\":17")
         )
         assertTrue(
             "JSON should contain preferNativeOverHeavy false",
@@ -2581,8 +2581,8 @@ class FullDataBackupRepositoryImplTest {
 
         val exportedJson = repository.exportBackupJson(BackupScope())
         assertTrue(
-            "JSON should contain version 16",
-            exportedJson.contains("\"version\": 16") || exportedJson.contains("\"version\":16")
+            "JSON should contain version 17",
+            exportedJson.contains("\"version\": 17") || exportedJson.contains("\"version\":17")
         )
         assertTrue("JSON should contain glucosePreferencesPayload", exportedJson.contains("glucosePreferencesPayload"))
         assertTrue("JSON should contain highThreshold 210", exportedJson.contains("\"highThreshold\": 210"))
@@ -2699,6 +2699,116 @@ class FullDataBackupRepositoryImplTest {
         assertEquals(20, restoredRule.noDataTimeoutMinutes)
         assertTrue(restoredRule.enabled)
         assertTrue(followerPrefs.glucoseFollowerEnabled.first())
+    }
+
+    @Test
+    fun `export and restore v17 round trip preserves nightscout fallback prefs and excludes secrets`() = runBlocking {
+        val followerPrefs = com.neon.ascent.core.data.datastore.FollowerPreferencesDataStore(testContext)
+        followerPrefs.setNightscoutSettings(
+            com.neon.ascent.core.domain.glucose.NightscoutFallbackSettings(
+                enabled = true,
+                baseUrl = "https://user:pass@my-nightscout.herokuapp.com/ns?token=reader-0123456789abcdef",
+                staleThresholdMinutes = 20
+            )
+        )
+
+        val exportedJson = repository.exportBackupJson(BackupScope())
+        assertTrue(
+            "JSON should contain version 17",
+            exportedJson.contains("\"version\": 17") || exportedJson.contains("\"version\":17")
+        )
+        assertTrue(
+            "JSON should contain sanitized nightscoutUrl",
+            exportedJson.contains("\"nightscoutUrl\": \"https://my-nightscout.herokuapp.com/ns\"")
+        )
+        assertTrue(
+            "JSON should contain nightscoutEnabled true",
+            exportedJson.contains("\"nightscoutEnabled\": true")
+        )
+        assertTrue(
+            "JSON should contain nightscoutFallbackAgeMinutes 20",
+            exportedJson.contains("\"nightscoutFallbackAgeMinutes\": 20")
+        )
+
+        // Standing Rule #6: Nightscout secrets, tokens, and embedded URL credentials must never be exported
+        assertFalse(exportedJson.contains("reader-0123456789abcdef"))
+        assertFalse(exportedJson.contains("user:pass"))
+        assertFalse(exportedJson.contains("apiSecret", ignoreCase = true))
+
+        // Mutate local state and verify REPLACE restore round-trip
+        followerPrefs.setNightscoutSettings(
+            com.neon.ascent.core.domain.glucose.NightscoutFallbackSettings(
+                enabled = false,
+                baseUrl = "",
+                staleThresholdMinutes = 15
+            )
+        )
+        val replaceResult = repository.restoreBackupJson(exportedJson, RestoreMode.REPLACE)
+        assertTrue(replaceResult.success)
+
+        val restoredAfterReplace = followerPrefs.nightscoutSettings.first()
+        assertTrue(restoredAfterReplace.enabled)
+        assertEquals("https://my-nightscout.herokuapp.com/ns", restoredAfterReplace.baseUrl)
+        assertEquals(20, restoredAfterReplace.staleThresholdMinutes)
+
+        // Verify MERGE round-trip with disabled fallback + custom threshold
+        followerPrefs.setNightscoutSettings(
+            com.neon.ascent.core.domain.glucose.NightscoutFallbackSettings(
+                enabled = false,
+                baseUrl = "https://backup-ns.example.com",
+                staleThresholdMinutes = 18
+            )
+        )
+        val exportedMergeJson = repository.exportBackupJson(BackupScope())
+
+        followerPrefs.setNightscoutSettings(
+            com.neon.ascent.core.domain.glucose.NightscoutFallbackSettings(
+                enabled = true,
+                baseUrl = "https://other-ns.example.com",
+                staleThresholdMinutes = 30
+            )
+        )
+        val mergeResult = repository.restoreBackupJson(exportedMergeJson, RestoreMode.MERGE)
+        assertTrue(mergeResult.success)
+
+        val restoredAfterMerge = followerPrefs.nightscoutSettings.first()
+        assertFalse(restoredAfterMerge.enabled)
+        assertEquals("https://backup-ns.example.com", restoredAfterMerge.baseUrl)
+        assertEquals(18, restoredAfterMerge.staleThresholdMinutes)
+    }
+
+    @Test
+    fun `restore legacy v16 payload without nightscout fields preserves existing nightscout preferences`() = runBlocking {
+        val followerPrefs = com.neon.ascent.core.data.datastore.FollowerPreferencesDataStore(testContext)
+        val existingNightscout = com.neon.ascent.core.domain.glucose.NightscoutFallbackSettings(
+            enabled = true,
+            baseUrl = "https://existing-ns.example.com",
+            staleThresholdMinutes = 25
+        )
+        followerPrefs.setNightscoutSettings(existingNightscout)
+
+        val legacyV16Json = """
+            {
+              "version": 16,
+              "exportedAt": "2026-12-21T00:00:00Z",
+              "appVersion": "1.0",
+              "glucosePreferencesPayload": {
+                "highThreshold": 190,
+                "lowThreshold": 72,
+                "urgentLowThreshold": 55,
+                "noDataTimeoutMinutes": 20,
+                "alarmsEnabled": true,
+                "glucoseFollowerEnabled": true,
+                "snoozeMinutes": 15
+              }
+            }
+        """.trimIndent()
+
+        val result = repository.restoreBackupJson(legacyV16Json, RestoreMode.REPLACE)
+        assertTrue(result.success)
+
+        assertEquals(190, followerPrefs.alarmRule.first().highThreshold)
+        assertEquals(existingNightscout, followerPrefs.nightscoutSettings.first())
     }
 }
 

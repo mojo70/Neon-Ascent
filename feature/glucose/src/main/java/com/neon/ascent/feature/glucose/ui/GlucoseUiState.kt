@@ -2,7 +2,9 @@ package com.neon.ascent.feature.glucose.ui
 
 import com.neon.ascent.core.domain.alarm.AlarmDecision
 import com.neon.ascent.core.domain.alarm.AlarmRule
+import com.neon.ascent.core.domain.glucose.GlucoseDataSource
 import com.neon.ascent.core.domain.glucose.GlucoseReading
+import com.neon.ascent.core.domain.glucose.NightscoutFallbackSettings
 
 /**
  * Typed, user-facing error states for the Glucose monitoring surface.
@@ -16,6 +18,29 @@ sealed interface GlucoseError {
 
     /** Dexcom Share rejected the stored publisher credentials. */
     data class AuthenticationFailed(val detail: String? = null) : GlucoseError
+}
+
+/**
+ * Connection verification status for the Nightscout fallback settings UI.
+ */
+sealed interface NightscoutConnectionState {
+    /** No connection check run yet (or cleared). */
+    data object Idle : NightscoutConnectionState
+
+    /** Connection check against `/api/v1/entries.json` is currently in progress. */
+    data object Testing : NightscoutConnectionState
+
+    /** Nightscout site responded cleanly. */
+    data class Reachable(val readingCount: Int) : NightscoutConnectionState
+
+    /** Nightscout rejected the API secret or access token (HTTP 401/403). */
+    data class Unauthorized(val detail: String) : NightscoutConnectionState
+
+    /** Configured URL is malformed or missing `http://` / `https://`. */
+    data class InvalidUrl(val detail: String) : NightscoutConnectionState
+
+    /** Nightscout site could not be reached (timeout, offline, DNS, HTTP 5xx, or bad response). */
+    data class Unreachable(val detail: String) : NightscoutConnectionState
 }
 
 /**
@@ -53,4 +78,8 @@ data class GlucoseUiState(
     val hasCredentials: Boolean = true,
     val configuredUsername: String? = null,
     val reliabilityStatus: GlucoseReliabilityStatus = GlucoseReliabilityStatus.HEALTHY,
+    val nightscoutSettings: NightscoutFallbackSettings = NightscoutFallbackSettings(),
+    val hasNightscoutSecret: Boolean = false,
+    val nightscoutConnectionState: NightscoutConnectionState = NightscoutConnectionState.Idle,
+    val activeSource: GlucoseDataSource? = null,
 )

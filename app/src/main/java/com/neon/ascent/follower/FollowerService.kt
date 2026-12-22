@@ -243,11 +243,14 @@ class FollowerService : Service() {
 
             when (refreshResult) {
                 is GlucoseRefreshResult.NewData -> {
-                    Log.d(TAG, "Glucose poll succeeded with ${refreshResult.newReadingCount} new reading(s)")
+                    Log.d(
+                        TAG,
+                        "Glucose poll succeeded with ${refreshResult.newReadingCount} new reading(s) (source=${refreshResult.source})",
+                    )
                 }
 
                 is GlucoseRefreshResult.NoNewData -> {
-                    Log.d(TAG, "Glucose poll succeeded with no new readings")
+                    Log.d(TAG, "Glucose poll succeeded with no new readings (source=${refreshResult.source})")
                 }
 
                 is GlucoseRefreshResult.RequestFailed -> {

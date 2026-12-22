@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.sp
 import com.neon.ascent.core.common.LocalNeonTheme
 import com.neon.ascent.core.common.NeonThemeData
 import com.neon.ascent.core.domain.alarm.AlarmRule
+import com.neon.ascent.core.domain.glucose.GlucoseDataSource
 import com.neon.ascent.core.domain.glucose.GlucoseReading
 import com.neon.ascent.core.domain.glucose.Trend
 import com.neon.ascent.feature.glucose.ui.GlucoseReliabilityStatus
@@ -216,6 +217,7 @@ fun ReadingCard(
                     val footerLabel = when {
                         isShareOffline -> "$ageText · CANNOT REACH SHARE"
                         stale -> "$ageText · NO DATA FROM SENSOR"
+                        reading.source == GlucoseDataSource.NIGHTSCOUT -> "$ageText · via Nightscout"
                         else -> ageText
                     }
 

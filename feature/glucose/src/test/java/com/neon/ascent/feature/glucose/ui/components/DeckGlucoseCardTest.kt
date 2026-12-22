@@ -2,6 +2,7 @@ package com.neon.ascent.feature.glucose.ui.components
 
 import com.neon.ascent.core.common.NeonThemeData
 import com.neon.ascent.core.domain.alarm.AlarmRule
+import com.neon.ascent.core.domain.glucose.GlucoseDataSource
 import com.neon.ascent.core.domain.glucose.GlucoseReading
 import com.neon.ascent.core.domain.glucose.Trend
 import com.neon.ascent.feature.glucose.ui.GlucoseReliabilityStatus
@@ -219,5 +220,31 @@ class DeckGlucoseCardTest {
             glucoseZoneColor(GlucoseZone.IN_RANGE, cyber),
             glucoseZoneColor(GlucoseZone.IN_RANGE, pilot),
         )
+    }
+
+    @Test
+    fun resolveDeckGlucosePresentation_showsSubtleViaNightscoutIndicatorOnlyForFallbackReadings() {
+        val nsState = GlucoseUiState(
+            latest = GlucoseReading(
+                value = 122,
+                timestamp = now - 3 * 60_000L,
+                trend = Trend.Flat,
+                source = GlucoseDataSource.NIGHTSCOUT,
+            ),
+            isFollowing = true,
+            rule = defaultRule,
+            isLoading = false,
+        )
+
+        val nsResult = resolveDeckGlucosePresentation(nsState, now)
+        assertEquals("3 min ago · via Nightscout", nsResult.secondaryText)
+        assertTrue(nsResult.accessibilitySummary.contains("via Nightscout"))
+
+        val shareState = nsState.copy(
+            latest = nsState.latest!!.copy(source = GlucoseDataSource.SHARE),
+        )
+        val shareResult = resolveDeckGlucosePresentation(shareState, now)
+        assertEquals("3 min ago", shareResult.secondaryText)
+        assertFalse(shareResult.accessibilitySummary.contains("Nightscout"))
     }
 }
