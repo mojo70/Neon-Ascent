@@ -56,8 +56,16 @@ import kotlinx.coroutines.flow.firstOrNull
 import com.neon.ascent.core.data.datastore.BriefPreferencesDataStore
 import com.neon.ascent.core.data.datastore.DirectivePreferencesDataStore
 import com.neon.ascent.core.data.datastore.FollowerPreferencesDataStore
+import com.neon.ascent.core.data.glucose.GlucoseDao
+import com.neon.ascent.core.data.glucose.GlucoseReadingEntity
 import com.neon.ascent.core.data.glucose.NightscoutSource
+import com.neon.ascent.core.data.glucose.toDomain
+import com.neon.ascent.core.data.glucose.toEntity
+import com.neon.ascent.core.domain.glucose.GlucoseDataSource
+import com.neon.ascent.core.domain.glucose.GlucoseSubject
+import com.neon.ascent.core.domain.glucose.GlucoseSubjectType
 import com.neon.ascent.core.domain.glucose.NightscoutFallbackSettings
+import com.neon.ascent.core.domain.glucose.Trend
 import com.neon.ascent.core.data.datastore.HealthPreferencesDataStore
 import com.neon.ascent.core.data.datastore.WorkoutPreferencesDataStore
 import com.neon.ascent.core.data.local.dao.LibraryDao
@@ -115,6 +123,7 @@ class FullDataBackupRepositoryImpl @Inject constructor(
     private val riteSessionDao: RiteSessionDao,
     private val libraryDao: LibraryDao,
     private val neonChargeLabelDao: NeonChargeLabelDao,
+    private val glucoseDao: GlucoseDao,
     @ApplicationContext private val context: Context
 ) : FullDataBackupRepository {
 
@@ -1166,8 +1175,44 @@ class FullDataBackupRepositoryImpl @Inject constructor(
             nightscoutFallbackAgeMinutes = nightscoutSettings.clampedStaleThresholdMinutes
         )
 
+        // Glucose archive subjects & historical readings (v18).
+        // Subject-scoped (SELF / OTHER + display name) with per-reading source provenance
+        // (SHARE / NIGHTSCOUT). Strictly excludes credentials and API secrets (Standing Rule #6).
+        val activeSubject = followerPreferencesDataStore.activeSubject.first()
+        val storedSubjectEntities = glucoseDao.getAllSubjects()
+        val createdAtById = storedSubjectEntities.associate { it.id to it.createdAt }
+        val subjectsById = LinkedHashMap<String, GlucoseSubject>()
+        storedSubjectEntities.forEach { entity ->
+            val domain = entity.toDomain()
+            subjectsById[domain.id] = domain
+        }
+        subjectsById[activeSubject.id] = activeSubject
+        val sortedSubjects = subjectsById.values.sortedWith(GlucoseSubject.Comparator)
+        val storedGlucoseReadings = glucoseDao.getAllReadings()
+        val glucoseArchiveSection = GlucoseArchiveBackupSection(
+            activeSubjectId = activeSubject.id,
+            subjects = sortedSubjects.map { subject ->
+                GlucoseSubjectDto(
+                    id = subject.id,
+                    type = subject.type.name,
+                    displayName = subject.resolvedDisplayName,
+                    createdAtEpochMs = createdAtById[subject.id] ?: 0L
+                )
+            },
+            readings = storedGlucoseReadings.map { reading ->
+                GlucoseReadingDto(
+                    subjectId = reading.subjectId.ifBlank { GlucoseSubject.SELF_SUBJECT_ID },
+                    timestampEpochMs = reading.timestamp,
+                    value = reading.value,
+                    trend = reading.trend,
+                    rawDt = reading.rawDt,
+                    source = reading.source.ifBlank { GlucoseDataSource.SHARE.name }
+                )
+            }
+        )
+
         val payload = NeonAscentBackupPayload(
-            version = 17,
+            version = 18,
             exportedAt = now,
             appVersion = "1.0",
             workoutPayload = workoutSection,
@@ -1190,12 +1235,13 @@ class FullDataBackupRepositoryImpl @Inject constructor(
             labsFocusPayload = labsFocusSection,
             neonChargeLabelsPayload = chargeLabels.ifEmpty { null },
             neonChargeCalibrationPayload = chargeCalibrationDto,
-            glucosePreferencesPayload = glucosePreferencesSection
+            glucosePreferencesPayload = glucosePreferencesSection,
+            glucoseArchivePayload = glucoseArchiveSection
         )
 
         healthPreferencesDataStore.updateLastSyncTime()
         userPreferencesRepository.setLastBackupTimestamp(System.currentTimeMillis())
-        userPreferencesRepository.setLastBackupVersion(17)
+        userPreferencesRepository.setLastBackupVersion(18)
 
         return gson.toJson(payload)
     }
@@ -1246,7 +1292,8 @@ class FullDataBackupRepositoryImpl @Inject constructor(
                 payload.dietPayload == null &&
                 payload.supplementPayload == null &&
                 payload.biohackingProtocolPayload == null &&
-                payload.glucosePreferencesPayload == null
+                payload.glucosePreferencesPayload == null &&
+                payload.glucoseArchivePayload == null
             ) {
                 val failure = RestoreResult(success = false, message = "Invalid JSON payload structure: No backup sections found")
                 onProgress?.invoke(RestoreProgress(stage = RestoreStage.FAIL, message = failure.message, error = failure.message))
@@ -1269,9 +1316,7 @@ class FullDataBackupRepositoryImpl @Inject constructor(
             ))
 
             if (mode == RestoreMode.REPLACE) {
-                snapshotDatabasesBeforeReplace()
-                coreDatabase.clearAllTables()
-                appDatabase.clearAllTables()
+                clearTablesForReplace(preserveGlucoseArchive = payload.glucoseArchivePayload == null)
             }
 
             var sessionsRestored = 0
@@ -2409,73 +2454,11 @@ class FullDataBackupRepositoryImpl @Inject constructor(
                 }
             }
 
-            // Glucose follower & Nightscout fallback preferences (v16/v17).
-            // Older payloads (v1-v15) omit this section and leave existing preferences untouched;
-            // v16 payloads omit Nightscout fields and leave existing Nightscout settings untouched.
-            // Both Dexcom Share credentials and the Nightscout API secret/token are intentionally
-            // excluded and require re-entry into Keystore-backed storage on the destination device.
-            payload.glucosePreferencesPayload?.let { glucose ->
-                val defaults = AlarmRule()
-                val urgentLow = if (glucose.urgentLowThreshold > 0) {
-                    glucose.urgentLowThreshold
-                } else {
-                    defaults.urgentLowThreshold
-                }
-                val low = if (glucose.lowThreshold > 0) {
-                    maxOf(glucose.lowThreshold, urgentLow)
-                } else {
-                    maxOf(defaults.lowThreshold, urgentLow)
-                }
-                val high = if (glucose.highThreshold > 0) {
-                    maxOf(glucose.highThreshold, low + 1)
-                } else {
-                    maxOf(defaults.highThreshold, low + 1)
-                }
-                val noDataTimeout = if (glucose.noDataTimeoutMinutes > 0) {
-                    glucose.noDataTimeoutMinutes
-                } else {
-                    defaults.noDataTimeoutMinutes
-                }
-                followerPreferencesDataStore.setAlarmRule(
-                    AlarmRule(
-                        highThreshold = high,
-                        lowThreshold = low,
-                        urgentLowThreshold = urgentLow,
-                        noDataTimeoutMinutes = noDataTimeout,
-                        enabled = glucose.alarmsEnabled
-                    )
-                )
-                followerPreferencesDataStore.setGlucoseFollowerEnabled(glucose.glucoseFollowerEnabled)
-                glucose.snoozeMinutes?.takeIf { it > 0 }?.let { snooze ->
-                    followerPreferencesDataStore.setSnoozeMinutes(snooze)
-                }
-
-                val hasNightscoutFields = glucose.nightscoutUrl != null ||
-                    glucose.nightscoutEnabled != null ||
-                    glucose.nightscoutFallbackAgeMinutes != null
-                if (hasNightscoutFields) {
-                    val sanitizedUrl = NightscoutSource.stripUrlSecrets(glucose.nightscoutUrl.orEmpty())
-                    val fallbackAge = (
-                        glucose.nightscoutFallbackAgeMinutes
-                            ?: NightscoutFallbackSettings.DEFAULT_STALE_THRESHOLD_MINUTES
-                        ).coerceIn(
-                        NightscoutFallbackSettings.MIN_STALE_THRESHOLD_MINUTES,
-                        NightscoutFallbackSettings.MAX_STALE_THRESHOLD_MINUTES
-                    )
-                    followerPreferencesDataStore.setNightscoutSettings(
-                        NightscoutFallbackSettings(
-                            enabled = (glucose.nightscoutEnabled ?: false) && sanitizedUrl.isNotBlank(),
-                            baseUrl = sanitizedUrl,
-                            staleThresholdMinutes = fallbackAge
-                        )
-                    )
-                    // API secret/token is excluded from backups (Standing Rule #6); surface a
-                    // dismissible re-entry reminder when a configured Nightscout URL is restored.
-                    followerPreferencesDataStore.setNightscoutTokenReentryPending(
-                        sanitizedUrl.isNotBlank()
-                    )
-                }
-            }
+            // Glucose follower & Nightscout fallback preferences (v16/v17) and subject-separated
+            // glucose archive (v18). Delegated to private helpers to keep restoreBackupJson within
+            // JVM method bytecode limits.
+            payload.glucosePreferencesPayload?.let { restoreGlucosePreferences(it) }
+            payload.glucoseArchivePayload?.let { restoreGlucoseArchive(it, mode) }
 
             runCatching { dietRepository.seedDefaultDiets() }
 
@@ -2683,6 +2666,173 @@ class FullDataBackupRepositoryImpl @Inject constructor(
             ))
             failure
         }
+    }
+
+    private suspend fun clearTablesForReplace(preserveGlucoseArchive: Boolean) {
+        val preservedLegacySubjects = if (preserveGlucoseArchive) glucoseDao.getAllSubjects() else emptyList()
+        val preservedLegacyReadings = if (preserveGlucoseArchive) glucoseDao.getAllReadings() else emptyList()
+        snapshotDatabasesBeforeReplace()
+        coreDatabase.clearAllTables()
+        appDatabase.clearAllTables()
+        if (preserveGlucoseArchive) {
+            if (preservedLegacySubjects.isNotEmpty()) {
+                glucoseDao.upsertSubjects(preservedLegacySubjects)
+            }
+            if (preservedLegacyReadings.isNotEmpty()) {
+                glucoseDao.insertAll(preservedLegacyReadings)
+            }
+        }
+    }
+
+    private suspend fun restoreGlucosePreferences(glucose: GlucosePreferencesBackupSection) {
+        val defaults = AlarmRule()
+        val urgentLow = if (glucose.urgentLowThreshold > 0) {
+            glucose.urgentLowThreshold
+        } else {
+            defaults.urgentLowThreshold
+        }
+        val low = if (glucose.lowThreshold > 0) {
+            maxOf(glucose.lowThreshold, urgentLow)
+        } else {
+            maxOf(defaults.lowThreshold, urgentLow)
+        }
+        val high = if (glucose.highThreshold > 0) {
+            maxOf(glucose.highThreshold, low + 1)
+        } else {
+            maxOf(defaults.highThreshold, low + 1)
+        }
+        val noDataTimeout = if (glucose.noDataTimeoutMinutes > 0) {
+            glucose.noDataTimeoutMinutes
+        } else {
+            defaults.noDataTimeoutMinutes
+        }
+        followerPreferencesDataStore.setAlarmRule(
+            AlarmRule(
+                highThreshold = high,
+                lowThreshold = low,
+                urgentLowThreshold = urgentLow,
+                noDataTimeoutMinutes = noDataTimeout,
+                enabled = glucose.alarmsEnabled
+            )
+        )
+        followerPreferencesDataStore.setGlucoseFollowerEnabled(glucose.glucoseFollowerEnabled)
+        glucose.snoozeMinutes?.takeIf { it > 0 }?.let { snooze ->
+            followerPreferencesDataStore.setSnoozeMinutes(snooze)
+        }
+
+        val hasNightscoutFields = glucose.nightscoutUrl != null ||
+            glucose.nightscoutEnabled != null ||
+            glucose.nightscoutFallbackAgeMinutes != null
+        if (hasNightscoutFields) {
+            val sanitizedUrl = NightscoutSource.stripUrlSecrets(glucose.nightscoutUrl.orEmpty())
+            val fallbackAge = (
+                glucose.nightscoutFallbackAgeMinutes
+                    ?: NightscoutFallbackSettings.DEFAULT_STALE_THRESHOLD_MINUTES
+                ).coerceIn(
+                NightscoutFallbackSettings.MIN_STALE_THRESHOLD_MINUTES,
+                NightscoutFallbackSettings.MAX_STALE_THRESHOLD_MINUTES
+            )
+            followerPreferencesDataStore.setNightscoutSettings(
+                NightscoutFallbackSettings(
+                    enabled = (glucose.nightscoutEnabled ?: false) && sanitizedUrl.isNotBlank(),
+                    baseUrl = sanitizedUrl,
+                    staleThresholdMinutes = fallbackAge
+                )
+            )
+            // API secret/token is excluded from backups (Standing Rule #6); surface a
+            // dismissible re-entry reminder when a configured Nightscout URL is restored.
+            followerPreferencesDataStore.setNightscoutTokenReentryPending(
+                sanitizedUrl.isNotBlank()
+            )
+        }
+    }
+
+    private suspend fun restoreGlucoseArchive(
+        archive: GlucoseArchiveBackupSection,
+        mode: RestoreMode
+    ) {
+        val sanitizedSubjects = LinkedHashMap<String, Pair<GlucoseSubject, Long>>()
+        val nowMs = System.currentTimeMillis()
+        archive.subjects.forEach { dto ->
+            val createdAt = dto.createdAtEpochMs.takeIf { it > 0L } ?: nowMs
+            val normalizedType = if (
+                dto.type.equals(GlucoseSubjectType.SELF.name, ignoreCase = true) ||
+                dto.id == GlucoseSubject.SELF_SUBJECT_ID
+            ) {
+                GlucoseSubjectType.SELF
+            } else {
+                GlucoseSubjectType.OTHER
+            }
+            when (normalizedType) {
+                GlucoseSubjectType.SELF -> {
+                    sanitizedSubjects[GlucoseSubject.SELF_SUBJECT_ID] =
+                        GlucoseSubject.self() to createdAt
+                }
+                GlucoseSubjectType.OTHER -> {
+                    val trimmedName = dto.displayName.trim()
+                    val trimmedId = dto.id.trim()
+                    if (trimmedName.isNotBlank() && trimmedId.isNotBlank()) {
+                        val other = GlucoseSubject.other(
+                            displayName = trimmedName,
+                            id = trimmedId
+                        )
+                        sanitizedSubjects[other.id] = other to createdAt
+                    }
+                }
+            }
+        }
+
+        val sanitizedReadings = archive.readings.mapNotNull { dto ->
+            if (dto.value <= 0 || dto.timestampEpochMs <= 0L) return@mapNotNull null
+            val subjectId = dto.subjectId.trim().ifBlank { GlucoseSubject.SELF_SUBJECT_ID }
+            if (subjectId == GlucoseSubject.SELF_SUBJECT_ID) {
+                sanitizedSubjects.putIfAbsent(
+                    GlucoseSubject.SELF_SUBJECT_ID,
+                    GlucoseSubject.self() to nowMs
+                )
+            } else if (!sanitizedSubjects.containsKey(subjectId)) {
+                // Never restore orphaned readings for an invalid/missing OTHER subject
+                return@mapNotNull null
+            }
+            val normalizedTrend = Trend.entries.firstOrNull { it.name == dto.trend }
+                ?: Trend.fromShareValue(dto.trend)
+            val normalizedSource = if (
+                dto.source.equals(GlucoseDataSource.NIGHTSCOUT.name, ignoreCase = true)
+            ) {
+                GlucoseDataSource.NIGHTSCOUT
+            } else {
+                GlucoseDataSource.SHARE
+            }
+            GlucoseReadingEntity(
+                timestamp = dto.timestampEpochMs,
+                value = dto.value,
+                trend = normalizedTrend.name,
+                rawDt = dto.rawDt,
+                subjectId = subjectId,
+                source = normalizedSource.name
+            )
+        }
+
+        if (mode == RestoreMode.REPLACE) {
+            glucoseDao.clearAllReadings()
+            glucoseDao.clearAllSubjects()
+        }
+        if (sanitizedSubjects.isNotEmpty()) {
+            glucoseDao.upsertSubjects(
+                sanitizedSubjects.values.map { (subject, createdAt) ->
+                    subject.toEntity(createdAt = createdAt)
+                }
+            )
+        }
+        if (sanitizedReadings.isNotEmpty()) {
+            glucoseDao.insertAll(sanitizedReadings)
+        }
+
+        val restoredActiveSubject = sanitizedSubjects[archive.activeSubjectId]?.first
+            ?: sanitizedSubjects[GlucoseSubject.SELF_SUBJECT_ID]?.first
+            ?: sanitizedSubjects.values.firstOrNull()?.first
+            ?: GlucoseSubject.self()
+        followerPreferencesDataStore.setActiveSubject(restoredActiveSubject)
     }
 
     private fun parseLocalDate(dateStr: String?, default: LocalDate? = null): LocalDate? {

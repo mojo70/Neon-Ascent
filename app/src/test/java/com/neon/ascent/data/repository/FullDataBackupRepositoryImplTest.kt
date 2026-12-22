@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Before
@@ -611,10 +612,80 @@ class FullDataBackupRepositoryImplTest {
         override suspend fun pruneMlSnapshots(keep: Int) {}
     }
 
+    private class FakeTestGlucoseDao : com.neon.ascent.core.data.glucose.GlucoseDao {
+        private val readings = kotlinx.coroutines.flow.MutableStateFlow<Map<Pair<String, Long>, com.neon.ascent.core.data.glucose.GlucoseReadingEntity>>(emptyMap())
+        private val subjects = kotlinx.coroutines.flow.MutableStateFlow<Map<String, com.neon.ascent.core.data.glucose.GlucoseSubjectEntity>>(emptyMap())
+
+        override suspend fun insert(reading: com.neon.ascent.core.data.glucose.GlucoseReadingEntity) {
+            readings.value = readings.value + ((reading.subjectId to reading.timestamp) to reading)
+        }
+
+        override suspend fun insertAll(readings: List<com.neon.ascent.core.data.glucose.GlucoseReadingEntity>) {
+            this.readings.value = this.readings.value + readings.associateBy { it.subjectId to it.timestamp }
+        }
+
+        override fun getLatest(): kotlinx.coroutines.flow.Flow<com.neon.ascent.core.data.glucose.GlucoseReadingEntity?> =
+            readings.map { it.values.maxByOrNull { r -> r.timestamp } }
+
+        override fun getLatestForSubject(subjectId: String): kotlinx.coroutines.flow.Flow<com.neon.ascent.core.data.glucose.GlucoseReadingEntity?> =
+            readings.map { it.values.filter { r -> r.subjectId == subjectId }.maxByOrNull { r -> r.timestamp } }
+
+        override fun getSince(timestamp: Long): kotlinx.coroutines.flow.Flow<List<com.neon.ascent.core.data.glucose.GlucoseReadingEntity>> =
+            readings.map { it.values.filter { r -> r.timestamp >= timestamp }.sortedByDescending { r -> r.timestamp } }
+
+        override fun getSinceForSubject(subjectId: String, timestamp: Long): kotlinx.coroutines.flow.Flow<List<com.neon.ascent.core.data.glucose.GlucoseReadingEntity>> =
+            readings.map { it.values.filter { r -> r.subjectId == subjectId && r.timestamp >= timestamp }.sortedByDescending { r -> r.timestamp } }
+
+        override suspend fun deleteOlderThan(timestamp: Long) {
+            readings.value = readings.value.filterKeys { it.second >= timestamp }
+        }
+
+        override suspend fun deleteOlderThanForSubject(subjectId: String, timestamp: Long) {
+            readings.value = readings.value.filterKeys { (subj, ts) -> subj != subjectId || ts >= timestamp }
+        }
+
+        override suspend fun getAllReadings(): List<com.neon.ascent.core.data.glucose.GlucoseReadingEntity> =
+            readings.value.values.sortedWith(
+                compareBy<com.neon.ascent.core.data.glucose.GlucoseReadingEntity> { it.subjectId }
+                    .thenByDescending { it.timestamp }
+            )
+
+        override suspend fun clearAllReadings() {
+            readings.value = emptyMap()
+        }
+
+        override suspend fun upsertSubject(subject: com.neon.ascent.core.data.glucose.GlucoseSubjectEntity) {
+            subjects.value = subjects.value + (subject.id to subject)
+        }
+
+        override suspend fun upsertSubjects(subjects: List<com.neon.ascent.core.data.glucose.GlucoseSubjectEntity>) {
+            this.subjects.value = this.subjects.value + subjects.associateBy { it.id }
+        }
+
+        override fun observeSubjects(): kotlinx.coroutines.flow.Flow<List<com.neon.ascent.core.data.glucose.GlucoseSubjectEntity>> =
+            subjects.map { map ->
+                map.values.sortedWith(
+                    compareBy<com.neon.ascent.core.data.glucose.GlucoseSubjectEntity> { if (it.type == "SELF") 0 else 1 }
+                        .thenBy { it.displayName }
+                )
+            }
+
+        override suspend fun getAllSubjects(): List<com.neon.ascent.core.data.glucose.GlucoseSubjectEntity> =
+            subjects.value.values.sortedWith(
+                compareBy<com.neon.ascent.core.data.glucose.GlucoseSubjectEntity> { if (it.type == "SELF") 0 else 1 }
+                    .thenBy { it.displayName }
+            )
+
+        override suspend fun clearAllSubjects() {
+            subjects.value = emptyMap()
+        }
+    }
+
     private class TestNeonAscentDatabase(
         val fakeLibraryDao: FakeLibraryDao = FakeLibraryDao(),
         val fakeRiteSessionDao: FakeRiteSessionDao = FakeRiteSessionDao(),
-        val fakeNeonChargeLabelDao: FakeTestNeonChargeLabelDao = FakeTestNeonChargeLabelDao()
+        val fakeNeonChargeLabelDao: FakeTestNeonChargeLabelDao = FakeTestNeonChargeLabelDao(),
+        val fakeGlucoseDao: FakeTestGlucoseDao = FakeTestGlucoseDao()
     ) : NeonAscentDatabase() {
         var clearAllTablesCalled = false
         override fun clearAllTables() { clearAllTablesCalled = true }
@@ -642,7 +713,7 @@ class FullDataBackupRepositoryImplTest {
         override fun biohackingProtocolDao(): com.neon.ascent.core.data.local.dao.BiohackingProtocolDao = throw NotImplementedError()
         override fun sanctuaryDao(): com.neon.ascent.core.data.local.dao.SanctuaryDao = throw NotImplementedError()
         override fun neonChargeLabelDao(): NeonChargeLabelDao = fakeNeonChargeLabelDao
-        override fun glucoseDao(): com.neon.ascent.core.data.glucose.GlucoseDao = throw NotImplementedError()
+        override fun glucoseDao(): com.neon.ascent.core.data.glucose.GlucoseDao = fakeGlucoseDao
     }
 
     private class TestAppDatabase : AppDatabase() {
@@ -936,6 +1007,7 @@ class FullDataBackupRepositoryImplTest {
     private lateinit var reconstitutionDao: FakeReconstitutionDao
     private lateinit var neuralMemoryDao: FakeNeuralMemoryDao
     private lateinit var chatDao: FakeChatDao
+    private lateinit var glucoseDao: FakeTestGlucoseDao
     private lateinit var coreDatabase: TestNeonAscentDatabase
     private lateinit var appDatabase: TestAppDatabase
     private lateinit var repository: FullDataBackupRepositoryImpl
@@ -955,9 +1027,10 @@ class FullDataBackupRepositoryImplTest {
         reconstitutionDao = FakeReconstitutionDao()
         neuralMemoryDao = FakeNeuralMemoryDao()
         chatDao = FakeChatDao()
+        glucoseDao = FakeTestGlucoseDao()
         val fakeLibraryDao = FakeLibraryDao()
         val fakeRiteSessionDao = FakeRiteSessionDao()
-        coreDatabase = TestNeonAscentDatabase(fakeLibraryDao, fakeRiteSessionDao)
+        coreDatabase = TestNeonAscentDatabase(fakeLibraryDao, fakeRiteSessionDao, fakeGlucoseDao = glucoseDao)
         appDatabase = TestAppDatabase()
         testContext = TestContext(tempFolder.root)
 
@@ -1005,6 +1078,7 @@ class FullDataBackupRepositoryImplTest {
             riteSessionDao = fakeRiteSessionDao,
             libraryDao = fakeLibraryDao,
             neonChargeLabelDao = coreDatabase.neonChargeLabelDao(),
+            glucoseDao = glucoseDao,
             context = testContext
         )
     }
@@ -1175,7 +1249,7 @@ class FullDataBackupRepositoryImplTest {
 
         // Export payload
         val exportedJson = repository.exportBackupJson(BackupScope())
-        assertTrue(exportedJson.contains("\"version\": 17"))
+        assertTrue(exportedJson.contains("\"version\": 18"))
         assertTrue(exportedJson.contains("\"settingsPayload\""))
         assertTrue(exportedJson.contains("\"operativeProfile\""))
         assertTrue(exportedJson.contains("V_Test"))
@@ -1256,7 +1330,7 @@ class FullDataBackupRepositoryImplTest {
         val json = repository.exportBackupJson(BackupScope())
         assertTrue("JSON should contain goalsPayload", json.contains("goalsPayload"))
         assertTrue("JSON should contain selfMapPayload", json.contains("selfMapPayload"))
-        assertTrue("JSON should contain version 17", json.contains("\"version\": 17"))
+        assertTrue("JSON should contain version 18", json.contains("\"version\": 18"))
 
         // Reset fake DAOs to test restore
         ascensionDao.directives.clear()
@@ -1657,7 +1731,7 @@ class FullDataBackupRepositoryImplTest {
         coreDatabase.fakeLibraryDao.insertHighlight(highlight)
 
         val exportedJson = repository.exportBackupJson(BackupScope())
-        assertTrue("JSON should contain version 17", exportedJson.contains("\"version\": 17"))
+        assertTrue("JSON should contain version 18", exportedJson.contains("\"version\": 18"))
         assertTrue("JSON should contain ritesPayload", exportedJson.contains("ritesPayload"))
         assertTrue("JSON should contain libraryPayload", exportedJson.contains("libraryPayload"))
         assertTrue("JSON should contain preferencesPayload", exportedJson.contains("preferencesPayload"))
@@ -1883,7 +1957,7 @@ class FullDataBackupRepositoryImplTest {
 
         // Act - export payload v11
         val exportedJson = repository.exportBackupJson(BackupScope())
-        assertTrue("JSON should contain version 17", exportedJson.contains("\"version\": 17"))
+        assertTrue("JSON should contain version 18", exportedJson.contains("\"version\": 18"))
         assertTrue("JSON should contain chronicle entry", exportedJson.contains("Daily Origin Day Card reflection note for backup v6"))
         assertTrue("JSON should contain dayLinks or localDate", exportedJson.contains("2026-10-23"))
 
@@ -1922,7 +1996,7 @@ class FullDataBackupRepositoryImplTest {
 
         val exportedJson = repository.exportBackupJson(BackupScope())
 
-        assertTrue("JSON should contain version 17", exportedJson.contains("\"version\": 17"))
+        assertTrue("JSON should contain version 18", exportedJson.contains("\"version\": 18"))
         assertTrue("JSON should contain dietPayload", exportedJson.contains("dietPayload"))
         assertTrue("JSON should contain activeDietId", exportedJson.contains("\"activeDietId\": \"cyber_cyclical_diet\""))
         assertTrue("JSON should contain preferredProteinGramsPerKg", exportedJson.contains("\"preferredProteinGramsPerKg\": 2.0"))
@@ -1963,7 +2037,7 @@ class FullDataBackupRepositoryImplTest {
 
         val exportedJson = repository.exportBackupJson(BackupScope())
 
-        assertTrue("JSON should contain version 17", exportedJson.contains("\"version\": 17"))
+        assertTrue("JSON should contain version 18", exportedJson.contains("\"version\": 18"))
         assertTrue("JSON should contain supplementPayload", exportedJson.contains("supplementPayload"))
         assertTrue("JSON should contain caffeine", exportedJson.contains("caffeine"))
         assertTrue("JSON should contain l_theanine", exportedJson.contains("l_theanine"))
@@ -2006,7 +2080,7 @@ class FullDataBackupRepositoryImplTest {
 
         val exportedJson = repository.exportBackupJson(BackupScope())
 
-        assertTrue("JSON should contain version 17", exportedJson.contains("\"version\": 17"))
+        assertTrue("JSON should contain version 18", exportedJson.contains("\"version\": 18"))
         assertTrue("JSON should contain biohackingProtocolPayload", exportedJson.contains("biohackingProtocolPayload"))
         assertTrue("JSON should contain finnish_sauna", exportedJson.contains("finnish_sauna"))
         assertTrue("JSON should contain cold_water_immersion", exportedJson.contains("cold_water_immersion"))
@@ -2167,7 +2241,7 @@ class FullDataBackupRepositoryImplTest {
         labsFocusDataStore.setLabsFocus(sampleFocus)
 
         val exportedJson = repository.exportBackupJson(BackupScope())
-        assertTrue(exportedJson.contains("\"version\":17") || exportedJson.contains("\"version\": 17"))
+        assertTrue(exportedJson.contains("\"version\":18") || exportedJson.contains("\"version\": 18"))
         assertTrue(exportedJson.contains("labsFocusPayload"))
         assertTrue(exportedJson.contains("LONGEVITY_HEALTHSPAN"))
 
@@ -2371,7 +2445,7 @@ class FullDataBackupRepositoryImplTest {
 
         // Export after import
         val exportedJson = repository.exportBackupJson(BackupScope(includeWorkout = true))
-        assertTrue(exportedJson.contains("\"version\":17") || exportedJson.contains("\"version\": 17"))
+        assertTrue(exportedJson.contains("\"version\":18") || exportedJson.contains("\"version\": 18"))
         assertTrue(exportedJson.contains("\"source\": \"HEAVY\"") || exportedJson.contains("\"source\":\"HEAVY\""))
         assertTrue(exportedJson.contains("heavyExerciseMappings"))
         assertTrue(exportedJson.contains("viking press"))
@@ -2491,8 +2565,8 @@ class FullDataBackupRepositoryImplTest {
         workoutPrefs.setPreferNativeOverHeavy(false)
         val exportedFalseJson = repository.exportBackupJson(BackupScope())
         assertTrue(
-            "JSON should contain version 17",
-            exportedFalseJson.contains("\"version\": 17") || exportedFalseJson.contains("\"version\":17")
+            "JSON should contain version 18",
+            exportedFalseJson.contains("\"version\": 18") || exportedFalseJson.contains("\"version\":18")
         )
         assertTrue(
             "JSON should contain preferNativeOverHeavy false",
@@ -2581,8 +2655,8 @@ class FullDataBackupRepositoryImplTest {
 
         val exportedJson = repository.exportBackupJson(BackupScope())
         assertTrue(
-            "JSON should contain version 17",
-            exportedJson.contains("\"version\": 17") || exportedJson.contains("\"version\":17")
+            "JSON should contain version 18",
+            exportedJson.contains("\"version\": 18") || exportedJson.contains("\"version\":18")
         )
         assertTrue("JSON should contain glucosePreferencesPayload", exportedJson.contains("glucosePreferencesPayload"))
         assertTrue("JSON should contain highThreshold 210", exportedJson.contains("\"highThreshold\": 210"))
@@ -2714,8 +2788,8 @@ class FullDataBackupRepositoryImplTest {
 
         val exportedJson = repository.exportBackupJson(BackupScope())
         assertTrue(
-            "JSON should contain version 17",
-            exportedJson.contains("\"version\": 17") || exportedJson.contains("\"version\":17")
+            "JSON should contain version 18",
+            exportedJson.contains("\"version\": 18") || exportedJson.contains("\"version\":18")
         )
         assertTrue(
             "JSON should contain sanitized nightscoutUrl",
@@ -2817,6 +2891,199 @@ class FullDataBackupRepositoryImplTest {
         assertEquals(190, followerPrefs.alarmRule.first().highThreshold)
         assertEquals(existingNightscout, followerPrefs.nightscoutSettings.first())
         assertFalse(followerPrefs.nightscoutTokenReentryPending.first())
+    }
+
+    @Test
+    fun `export and restore v18 round trip preserves subject-separated glucose readings and provenance`() = runBlocking {
+        val followerPrefs = com.neon.ascent.core.data.datastore.FollowerPreferencesDataStore(testContext)
+        val selfSubject = com.neon.ascent.core.domain.glucose.GlucoseSubject.self()
+        val alexSubject = com.neon.ascent.core.domain.glucose.GlucoseSubject.other(
+            displayName = "Alex",
+            id = "other_alex"
+        )
+        val tsShared = 1_750_000_000_000L
+        val tsLater = tsShared + 3_600_000L
+
+        glucoseDao.upsertSubjects(
+            listOf(
+                com.neon.ascent.core.data.glucose.GlucoseSubjectEntity(
+                    id = selfSubject.id,
+                    type = selfSubject.type.name,
+                    displayName = selfSubject.resolvedDisplayName,
+                    createdAt = 1000L
+                ),
+                com.neon.ascent.core.data.glucose.GlucoseSubjectEntity(
+                    id = alexSubject.id,
+                    type = alexSubject.type.name,
+                    displayName = alexSubject.resolvedDisplayName,
+                    createdAt = 2000L
+                )
+            )
+        )
+        glucoseDao.insertAll(
+            listOf(
+                com.neon.ascent.core.data.glucose.GlucoseReadingEntity(
+                    timestamp = tsShared,
+                    value = 106,
+                    trend = "Flat",
+                    subjectId = selfSubject.id,
+                    source = "SHARE"
+                ),
+                com.neon.ascent.core.data.glucose.GlucoseReadingEntity(
+                    timestamp = tsShared,
+                    value = 192,
+                    trend = "Up",
+                    subjectId = alexSubject.id,
+                    source = "NIGHTSCOUT"
+                )
+            )
+        )
+        followerPrefs.setActiveSubject(alexSubject)
+
+        val exportedJson = repository.exportBackupJson(BackupScope())
+        assertTrue(
+            "JSON should contain version 18",
+            exportedJson.contains("\"version\": 18") || exportedJson.contains("\"version\":18")
+        )
+        assertTrue("JSON should contain glucoseArchivePayload", exportedJson.contains("glucoseArchivePayload"))
+        assertTrue("JSON should contain activeSubjectId other_alex", exportedJson.contains("\"activeSubjectId\": \"other_alex\""))
+        assertTrue("JSON should contain Alex displayName", exportedJson.contains("\"displayName\": \"Alex\""))
+        assertTrue("JSON should contain NIGHTSCOUT source", exportedJson.contains("\"source\": \"NIGHTSCOUT\""))
+        assertFalse(exportedJson.contains("apiSecret", ignoreCase = true))
+
+        // Wipe local state and restore with REPLACE
+        glucoseDao.clearAllReadings()
+        glucoseDao.clearAllSubjects()
+        followerPrefs.setActiveSubject(selfSubject)
+
+        val replaceResult = repository.restoreBackupJson(exportedJson, RestoreMode.REPLACE)
+        assertTrue(replaceResult.success)
+
+        val restoredSubjects = glucoseDao.getAllSubjects()
+        assertEquals(listOf("self", "other_alex"), restoredSubjects.map { it.id })
+        assertEquals(listOf("You", "Alex"), restoredSubjects.map { it.displayName })
+        assertEquals(alexSubject, followerPrefs.activeSubject.first())
+
+        val restoredReadings = glucoseDao.getAllReadings()
+        assertEquals(2, restoredReadings.size)
+        val selfReading = restoredReadings.single { it.subjectId == "self" }
+        val alexReading = restoredReadings.single { it.subjectId == "other_alex" }
+        assertEquals(106, selfReading.value)
+        assertEquals("SHARE", selfReading.source)
+        assertEquals(192, alexReading.value)
+        assertEquals("NIGHTSCOUT", alexReading.source)
+
+        // MERGE adds a new reading without removing existing subjects or readings
+        val mergeJson = """
+            {
+              "version": 18,
+              "exportedAt": "2026-12-22T12:00:00Z",
+              "appVersion": "1.0",
+              "glucoseArchivePayload": {
+                "activeSubjectId": "self",
+                "subjects": [
+                  {"id": "self", "type": "SELF", "displayName": "You", "createdAtEpochMs": 1000}
+                ],
+                "readings": [
+                  {"subjectId": "self", "timestampEpochMs": $tsLater, "value": 118, "trend": "FortyFiveUp", "source": "NIGHTSCOUT"}
+                ]
+              }
+            }
+        """.trimIndent()
+        val mergeResult = repository.restoreBackupJson(mergeJson, RestoreMode.MERGE)
+        assertTrue(mergeResult.success)
+
+        val afterMergeReadings = glucoseDao.getAllReadings()
+        assertEquals(3, afterMergeReadings.size)
+        assertEquals(2, afterMergeReadings.count { it.subjectId == "self" })
+        assertEquals(1, afterMergeReadings.count { it.subjectId == "other_alex" })
+        assertEquals(selfSubject, followerPrefs.activeSubject.first())
+    }
+
+    @Test
+    fun `restore legacy v17 payload without glucoseArchivePayload preserves existing glucose archive`() = runBlocking {
+        val selfSubject = com.neon.ascent.core.domain.glucose.GlucoseSubject.self()
+        glucoseDao.upsertSubject(
+            com.neon.ascent.core.data.glucose.GlucoseSubjectEntity(
+                id = selfSubject.id,
+                type = selfSubject.type.name,
+                displayName = selfSubject.resolvedDisplayName,
+                createdAt = 1000L
+            )
+        )
+        glucoseDao.insert(
+            com.neon.ascent.core.data.glucose.GlucoseReadingEntity(
+                timestamp = 1_750_000_000_000L,
+                value = 114,
+                trend = "Flat",
+                subjectId = selfSubject.id,
+                source = "SHARE"
+            )
+        )
+
+        val legacyV17Json = """
+            {
+              "version": 17,
+              "exportedAt": "2026-12-21T00:00:00Z",
+              "appVersion": "1.0",
+              "glucosePreferencesPayload": {
+                "highThreshold": 185,
+                "lowThreshold": 70,
+                "urgentLowThreshold": 55,
+                "noDataTimeoutMinutes": 20,
+                "alarmsEnabled": true,
+                "glucoseFollowerEnabled": true,
+                "snoozeMinutes": 15,
+                "nightscoutUrl": "https://ns.example.com",
+                "nightscoutEnabled": true,
+                "nightscoutFallbackAgeMinutes": 15
+              }
+            }
+        """.trimIndent()
+
+        val result = repository.restoreBackupJson(legacyV17Json, RestoreMode.REPLACE)
+        assertTrue(result.success)
+        assertEquals(1, glucoseDao.getAllSubjects().size)
+        assertEquals(1, glucoseDao.getAllReadings().size)
+        assertEquals(114, glucoseDao.getAllReadings().single().value)
+    }
+
+    @Test
+    fun `restoreBackupJson accepts glucoseArchivePayload alone and skips malformed OTHER subjects`() = runBlocking {
+        val followerPrefs = com.neon.ascent.core.data.datastore.FollowerPreferencesDataStore(testContext)
+        val archiveOnlyJson = """
+            {
+              "version": 18,
+              "exportedAt": "2026-12-22T12:00:00Z",
+              "appVersion": "1.0",
+              "glucoseArchivePayload": {
+                "activeSubjectId": "other_invalid",
+                "subjects": [
+                  {"id": "other_invalid", "type": "OTHER", "displayName": "   ", "createdAtEpochMs": 1000},
+                  {"id": "other_maya", "type": "OTHER", "displayName": "Maya", "createdAtEpochMs": 2000}
+                ],
+                "readings": [
+                  {"subjectId": "other_invalid", "timestampEpochMs": 1750000000000, "value": 150, "trend": "Flat", "source": "SHARE"},
+                  {"subjectId": "other_maya", "timestampEpochMs": 1750000000000, "value": 128, "trend": "Flat", "source": "NIGHTSCOUT"},
+                  {"subjectId": "other_maya", "timestampEpochMs": 1750000060000, "value": 0, "trend": "None", "source": "SHARE"}
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val result = repository.restoreBackupJson(archiveOnlyJson, RestoreMode.REPLACE)
+        assertTrue(result.success)
+
+        val restoredSubjects = glucoseDao.getAllSubjects()
+        assertEquals(listOf("other_maya"), restoredSubjects.map { it.id })
+        assertEquals(listOf("Maya"), restoredSubjects.map { it.displayName })
+
+        val restoredReadings = glucoseDao.getAllReadings()
+        assertEquals(1, restoredReadings.size)
+        assertEquals("other_maya", restoredReadings.single().subjectId)
+        assertEquals(128, restoredReadings.single().value)
+        assertEquals("NIGHTSCOUT", restoredReadings.single().source)
+        assertEquals("other_maya", followerPrefs.activeSubject.first().id)
     }
 }
 

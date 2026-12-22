@@ -7,15 +7,18 @@ import com.neon.ascent.core.domain.glucose.GlucoseRefreshFailureReason
 import com.neon.ascent.core.domain.glucose.GlucoseRefreshResult
 import com.neon.ascent.core.domain.glucose.GlucoseRepository
 import com.neon.ascent.core.domain.glucose.GlucoseSource
+import com.neon.ascent.core.domain.glucose.GlucoseSubject
 import com.neon.ascent.core.domain.glucose.NightscoutFallbackFailureReason
 import com.neon.ascent.core.domain.glucose.NightscoutFallbackStatus
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import javax.inject.Inject
@@ -37,6 +40,7 @@ import javax.inject.Singleton
  * Room remains the single source of truth for all observations and history queries.
  * Concurrent [refresh] calls are serialized to avoid duplicate re-authentication storms.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 @Singleton
 class GlucoseRepositoryImpl internal constructor(
     private val primarySource: GlucoseSource,
@@ -44,6 +48,7 @@ class GlucoseRepositoryImpl internal constructor(
     private val fallbackSource: GlucoseSource? = null,
     private val fallbackConfigProvider: NightscoutFallbackConfigProvider = DisabledNightscoutFallbackConfigProvider(),
     private val provenanceStore: GlucoseSourceProvenanceStore = NoOpGlucoseSourceProvenanceStore,
+    private val subjectStore: GlucoseSubjectStore = InMemoryGlucoseSubjectStore(),
     private val nowMillis: () -> Long = System::currentTimeMillis
 ) : GlucoseRepository {
 
@@ -58,6 +63,7 @@ class GlucoseRepositoryImpl internal constructor(
         fallbackSource = null,
         fallbackConfigProvider = DisabledNightscoutFallbackConfigProvider(),
         provenanceStore = NoOpGlucoseSourceProvenanceStore,
+        subjectStore = InMemoryGlucoseSubjectStore(),
         nowMillis = nowMillis
     )
 
@@ -67,6 +73,7 @@ class GlucoseRepositoryImpl internal constructor(
         nightscoutSource: NightscoutSource,
         fallbackConfigProvider: NightscoutFallbackConfigProvider,
         provenanceStore: GlucoseSourceProvenanceStore,
+        subjectStore: GlucoseSubjectStore,
         glucoseDao: GlucoseDao
     ) : this(
         primarySource = shareSource,
@@ -74,6 +81,7 @@ class GlucoseRepositoryImpl internal constructor(
         fallbackSource = nightscoutSource,
         fallbackConfigProvider = fallbackConfigProvider,
         provenanceStore = provenanceStore,
+        subjectStore = subjectStore,
         nowMillis = System::currentTimeMillis
     )
 
@@ -92,30 +100,78 @@ class GlucoseRepositoryImpl internal constructor(
         _fallbackStatus.value = NightscoutFallbackStatus.Idle
     }
 
-    override fun observeLatest(): Flow<GlucoseReading?> =
+    override fun observeSubjects(): Flow<List<GlucoseSubject>> =
         combine(
-            glucoseDao.getLatest(),
+            glucoseDao.observeSubjects(),
+            subjectStore.activeSubject,
+        ) { storedEntities, active ->
+            val byId = LinkedHashMap<String, GlucoseSubject>()
+            storedEntities.forEach { entity ->
+                val subject = entity.toDomain()
+                byId[subject.id] = subject
+            }
+            byId[active.id] = active
+            byId.values.sortedWith(GlucoseSubject.Comparator)
+        }
+
+    override fun observeActiveSubject(): Flow<GlucoseSubject> = subjectStore.activeSubject
+
+    override suspend fun setActiveSubject(subject: GlucoseSubject) {
+        glucoseDao.upsertSubject(subject.toEntity(createdAt = nowMillis()))
+        subjectStore.setActiveSubject(subject)
+    }
+
+    override fun observeLatest(): Flow<GlucoseReading?> =
+        subjectStore.activeSubject.flatMapLatest { subject ->
+            combine(
+                glucoseDao.getLatestForSubject(subject.id),
+                _nightscoutTimestamps,
+                _shareTimestamps,
+                provenanceStore.provenance,
+            ) { entity, nightscoutTimestamps, shareTimestamps, persisted ->
+                if (_activeSource.value == null && persisted.activeSource != null) {
+                    _activeSource.value = persisted.activeSource
+                }
+                entity?.toDomainWithSource(
+                    nightscoutTimestamps = nightscoutTimestamps,
+                    shareTimestamps = shareTimestamps,
+                    persisted = persisted,
+                )
+            }
+        }
+
+    override fun observeHistory(sinceTimestampMillis: Long): Flow<List<GlucoseReading>> =
+        subjectStore.activeSubject.flatMapLatest { subject ->
+            observeHistoryForSubject(subject.id, sinceTimestampMillis)
+        }
+
+    override fun observeHistoryForSubject(
+        subjectId: String,
+        sinceTimestampMillis: Long,
+    ): Flow<List<GlucoseReading>> =
+        combine(
+            glucoseDao.getSinceForSubject(subjectId, sinceTimestampMillis),
             _nightscoutTimestamps,
             _shareTimestamps,
             provenanceStore.provenance,
-        ) { entity, nightscoutTimestamps, shareTimestamps, persisted ->
-            if (_activeSource.value == null && persisted.activeSource != null) {
-                _activeSource.value = persisted.activeSource
+        ) { entities, nightscoutTimestamps, shareTimestamps, persisted ->
+            entities.map { entity ->
+                entity.toDomainWithSource(
+                    nightscoutTimestamps = nightscoutTimestamps,
+                    shareTimestamps = shareTimestamps,
+                    persisted = persisted,
+                )
             }
-            entity?.toDomainWithSource(
-                nightscoutTimestamps = nightscoutTimestamps,
-                shareTimestamps = shareTimestamps,
-                persisted = persisted,
-            )
         }
 
     override suspend fun getHistory(hours: Int): List<GlucoseReading> {
         if (hours <= 0) return emptyList()
         val sinceTimestamp = nowMillis() - hours.toLong() * MILLIS_PER_HOUR
+        val activeSubjectId = subjectStore.activeSubject.first().id
         val nightscoutTimestamps = _nightscoutTimestamps.value
         val shareTimestamps = _shareTimestamps.value
         val persisted = provenanceStore.provenance.first()
-        return glucoseDao.getSince(sinceTimestamp).first().map { entity ->
+        return glucoseDao.getSinceForSubject(activeSubjectId, sinceTimestamp).first().map { entity ->
             entity.toDomainWithSource(
                 nightscoutTimestamps = nightscoutTimestamps,
                 shareTimestamps = shareTimestamps,
@@ -245,23 +301,26 @@ class GlucoseRepositoryImpl internal constructor(
         readings: List<GlucoseReading>,
         winningSource: GlucoseDataSource
     ): GlucoseRefreshResult {
-        val previousLatestTimestamp = glucoseDao.getLatest().first()?.timestamp
+        val activeSubject = subjectStore.activeSubject.first()
+        val subjectReadings = readings.map { it.copy(subjectId = activeSubject.id) }
+        val previousLatestTimestamp = glucoseDao.getLatestForSubject(activeSubject.id).first()?.timestamp
         val polledAt = nowMillis()
 
-        if (readings.isNotEmpty()) {
-            glucoseDao.insertAll(readings.map { it.toEntity() })
+        glucoseDao.upsertSubject(activeSubject.toEntity(createdAt = polledAt))
+        if (subjectReadings.isNotEmpty()) {
+            glucoseDao.insertAll(subjectReadings.map { it.toEntity() })
         }
         val cutoff = polledAt - RETENTION_MILLIS
-        glucoseDao.deleteOlderThan(cutoff)
-        updateSourceProvenance(readings, winningSource, cutoff)
+        glucoseDao.deleteOlderThanForSubject(activeSubject.id, cutoff)
+        updateSourceProvenance(subjectReadings, winningSource, cutoff)
 
         _lastSuccessfulPoll.value = polledAt
         _activeSource.value = winningSource
 
         val newReadings = if (previousLatestTimestamp == null) {
-            readings
+            subjectReadings
         } else {
-            readings.filter { it.timestamp > previousLatestTimestamp }
+            subjectReadings.filter { it.timestamp > previousLatestTimestamp }
         }
 
         val newestReading = newReadings.maxByOrNull { it.timestamp }
@@ -320,14 +379,16 @@ class GlucoseRepositoryImpl internal constructor(
         shareTimestamps: Set<Long>,
         persisted: PersistedGlucoseSourceProvenance,
     ): GlucoseReading {
-        val source = when {
+        val domain = toDomain()
+        val resolvedSource = when {
             timestamp in nightscoutTimestamps -> GlucoseDataSource.NIGHTSCOUT
             timestamp in shareTimestamps -> GlucoseDataSource.SHARE
+            domain.source == GlucoseDataSource.NIGHTSCOUT -> GlucoseDataSource.NIGHTSCOUT
             persisted.activeSource == GlucoseDataSource.NIGHTSCOUT &&
                 persisted.lastNightscoutReadingTimestamp == timestamp -> GlucoseDataSource.NIGHTSCOUT
-            else -> GlucoseDataSource.SHARE
+            else -> domain.source
         }
-        return toDomain().copy(source = source)
+        return domain.copy(source = resolvedSource)
     }
 
     private fun mapNightscoutFallbackFailure(
@@ -423,6 +484,6 @@ class GlucoseRepositoryImpl internal constructor(
         private const val TAG = "GlucoseRepositoryImpl"
         private const val MILLIS_PER_MINUTE = 60L * 1000L
         private const val MILLIS_PER_HOUR = 60L * MILLIS_PER_MINUTE
-        private const val RETENTION_MILLIS = 7L * 24L * MILLIS_PER_HOUR
+        private const val RETENTION_MILLIS = 90L * 24L * MILLIS_PER_HOUR
     }
 }

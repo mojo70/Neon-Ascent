@@ -24,18 +24,24 @@ import java.net.SocketTimeoutException
 class GlucoseRepositoryImplTest {
 
     private class FakeGlucoseDao : GlucoseDao {
-        private val store = MutableStateFlow<Map<Long, GlucoseReadingEntity>>(emptyMap())
+        private val store = MutableStateFlow<Map<Pair<String, Long>, GlucoseReadingEntity>>(emptyMap())
+        private val subjects = MutableStateFlow<Map<String, GlucoseSubjectEntity>>(emptyMap())
 
         override suspend fun insert(reading: GlucoseReadingEntity) {
-            store.value = store.value + (reading.timestamp to reading)
+            store.value = store.value + ((reading.subjectId to reading.timestamp) to reading)
         }
 
         override suspend fun insertAll(readings: List<GlucoseReadingEntity>) {
-            store.value = store.value + readings.associateBy { it.timestamp }
+            store.value = store.value + readings.associateBy { it.subjectId to it.timestamp }
         }
 
         override fun getLatest(): Flow<GlucoseReadingEntity?> =
             store.map { map -> map.values.maxByOrNull { it.timestamp } }
+
+        override fun getLatestForSubject(subjectId: String): Flow<GlucoseReadingEntity?> =
+            store.map { map ->
+                map.values.filter { it.subjectId == subjectId }.maxByOrNull { it.timestamp }
+            }
 
         override fun getSince(timestamp: Long): Flow<List<GlucoseReadingEntity>> =
             store.map { map ->
@@ -44,8 +50,52 @@ class GlucoseRepositoryImplTest {
                     .sortedByDescending { it.timestamp }
             }
 
+        override fun getSinceForSubject(subjectId: String, timestamp: Long): Flow<List<GlucoseReadingEntity>> =
+            store.map { map ->
+                map.values
+                    .filter { it.subjectId == subjectId && it.timestamp >= timestamp }
+                    .sortedByDescending { it.timestamp }
+            }
+
         override suspend fun deleteOlderThan(timestamp: Long) {
-            store.value = store.value.filterKeys { it >= timestamp }
+            store.value = store.value.filterKeys { it.second >= timestamp }
+        }
+
+        override suspend fun deleteOlderThanForSubject(subjectId: String, timestamp: Long) {
+            store.value = store.value.filterKeys { (subj, ts) -> subj != subjectId || ts >= timestamp }
+        }
+
+        override suspend fun getAllReadings(): List<GlucoseReadingEntity> =
+            store.value.values.sortedWith(compareBy<GlucoseReadingEntity> { it.subjectId }.thenByDescending { it.timestamp })
+
+        override suspend fun clearAllReadings() {
+            store.value = emptyMap()
+        }
+
+        override suspend fun upsertSubject(subject: GlucoseSubjectEntity) {
+            subjects.value = subjects.value + (subject.id to subject)
+        }
+
+        override suspend fun upsertSubjects(subjects: List<GlucoseSubjectEntity>) {
+            this.subjects.value = this.subjects.value + subjects.associateBy { it.id }
+        }
+
+        override fun observeSubjects(): Flow<List<GlucoseSubjectEntity>> =
+            subjects.map { map ->
+                map.values.sortedWith(
+                    compareBy<GlucoseSubjectEntity> { if (it.type == "SELF") 0 else 1 }
+                        .thenBy { it.displayName }
+                )
+            }
+
+        override suspend fun getAllSubjects(): List<GlucoseSubjectEntity> =
+            subjects.value.values.sortedWith(
+                compareBy<GlucoseSubjectEntity> { if (it.type == "SELF") 0 else 1 }
+                    .thenBy { it.displayName }
+            )
+
+        override suspend fun clearAllSubjects() {
+            subjects.value = emptyMap()
         }
     }
 

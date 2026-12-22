@@ -70,6 +70,7 @@ import com.neon.ascent.core.data.local.migration.MIGRATION_72_73
 import com.neon.ascent.core.data.local.migration.MIGRATION_73_74
 import com.neon.ascent.core.data.local.migration.MIGRATION_74_75
 import com.neon.ascent.core.data.local.migration.MIGRATION_78_79
+import com.neon.ascent.core.data.local.migration.MIGRATION_79_80
 
 @Module
 @InstallIn(SingletonComponent::class)
@@ -141,7 +142,7 @@ object DatabaseModule {
             MIGRATION_57_58, MIGRATION_58_59, MIGRATION_59_60,
             MIGRATION_60_61, MIGRATION_61_62, MIGRATION_62_63,
             MIGRATION_63_64, MIGRATION_64_65, MIGRATION_65_66,
-            MIGRATION_66_67, MIGRATION_67_68, com.neon.ascent.core.data.local.migration.MIGRATION_68_69, com.neon.ascent.core.data.local.migration.MIGRATION_69_70, com.neon.ascent.core.data.local.migration.MIGRATION_70_71, com.neon.ascent.core.data.local.migration.MIGRATION_71_72, MIGRATION_72_73, MIGRATION_73_74, MIGRATION_74_75, com.neon.ascent.core.data.local.migration.MIGRATION_75_76, com.neon.ascent.core.data.local.migration.MIGRATION_76_77, com.neon.ascent.core.data.local.migration.MIGRATION_77_78, MIGRATION_78_79
+            MIGRATION_66_67, MIGRATION_67_68, com.neon.ascent.core.data.local.migration.MIGRATION_68_69, com.neon.ascent.core.data.local.migration.MIGRATION_69_70, com.neon.ascent.core.data.local.migration.MIGRATION_70_71, com.neon.ascent.core.data.local.migration.MIGRATION_71_72, MIGRATION_72_73, MIGRATION_73_74, MIGRATION_74_75, com.neon.ascent.core.data.local.migration.MIGRATION_75_76, com.neon.ascent.core.data.local.migration.MIGRATION_76_77, com.neon.ascent.core.data.local.migration.MIGRATION_77_78, MIGRATION_78_79, MIGRATION_79_80
         )
         .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
         .build()

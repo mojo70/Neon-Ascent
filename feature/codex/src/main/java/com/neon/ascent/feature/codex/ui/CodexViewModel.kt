@@ -16,6 +16,8 @@ import com.neon.ascent.core.data.repository.RitesRepository
 import com.neon.ascent.core.domain.codex.models.BiomarkerKeys
 import com.neon.ascent.core.domain.codex.models.BiomarkerSample
 import com.neon.ascent.core.domain.codex.models.BiomarkerStatus
+import com.neon.ascent.core.domain.glucose.GlucoseRepository
+import com.neon.ascent.core.domain.glucose.GlucoseSubject
 import com.neon.ascent.core.domain.repository.BiomarkerRepository
 import com.neon.ascent.core.domain.workout.models.Exercise
 import com.neon.ascent.core.domain.workout.models.ExerciseAccomplishments
@@ -129,6 +131,10 @@ data class CodexUiState(
     val kcalTotalPoints: List<VitalsPoint> = emptyList(),
     val kcalEatenPoints: List<VitalsPoint> = emptyList(),
     val bpDualPoints: List<DualVitalsPoint> = emptyList(),
+    val glucoseSubjects: List<GlucoseSubject> = listOf(GlucoseSubject.self()),
+    val selectedGlucoseSubjectId: String = GlucoseSubject.SELF_SUBJECT_ID,
+    val glucoseArchive: GlucoseCodexArchiveState = GlucoseCodexArchiveState(),
+    val glucosePoints: List<VitalsPoint> = emptyList(),
     val bodyEntries: List<BodyEntryItem> = emptyList(),
     val selectedBpPosition: String = "SITTING", // "SITTING" or "STANDING"
     val bodyPartMeasurements: List<BodyPartMeasurementSection> = emptyList(),
@@ -194,6 +200,9 @@ data class CodexUiState(
 ) {
     val isImperial: Boolean
         get() = unitSystem == UnitSystem.IMPERIAL
+
+    val selectedGlucoseSubject: GlucoseSubject
+        get() = resolveSelectedGlucoseSubject(glucoseSubjects, selectedGlucoseSubjectId)
 }
 
 enum class VitalsGroup(val label: String) {
@@ -201,6 +210,7 @@ enum class VitalsGroup(val label: String) {
     SLEEP("SLEEP"),
     TANK("TANK"),
     HEART("HEART"),
+    GLUCOSE("GLUCOSE"),
     MOVE("MOVE"),
     FUEL("FUEL"),
     DIET("DIET"),
@@ -219,6 +229,7 @@ enum class VitalsType(val label: String, val rollupMetric: String) {
     SLEEP_MIN("SLEEP", "SLEEP_MIN"),
     KCAL_TOTAL("KCAL_TOTAL", "KCAL_TOTAL"),
     KCAL_EATEN("KCAL_EATEN", "KCAL_EATEN"),
+    GLUCOSE("GLUCOSE", "GLUCOSE"),
     WEIGHT("WEIGHT", "WEIGHT"),
     BF_PCT("BF_PCT", "BF_PCT"),
     BODY_MEASUREMENTS("BODY_MEASUREMENTS", "TAPE_WAIST_NAVEL"),
@@ -394,6 +405,7 @@ class CodexViewModel @Inject constructor(
     private val supplementRepository: SupplementRepository,
     private val biohackingProtocolRepository: BiohackingProtocolRepository,
     private val labsFocusRepository: LabsFocusRepository,
+    private val glucoseRepository: GlucoseRepository,
     @ApplicationContext private val context: Context
 ) : ViewModel() {
 
@@ -416,6 +428,10 @@ class CodexViewModel @Inject constructor(
     private var majorLiftCurvesJob: Job? = null
     private var muscleMapJob: Job? = null
     private var dossierJob: Job? = null
+    private var glucoseHistoryJob: Job? = null
+    private var activeGlucosePeriod: CodexPeriod? = null
+    private var activeGlucoseSubjectId: String? = null
+    private var hasExplicitGlucoseSubjectSelection: Boolean = false
 
     private val _exportJsonEvent = MutableSharedFlow<String>(
         replay = 1,
@@ -425,6 +441,31 @@ class CodexViewModel @Inject constructor(
     val exportJsonEvent = _exportJsonEvent.asSharedFlow()
 
     init {
+        viewModelScope.launch {
+            glucoseRepository.observeSubjects().collect { observedSubjects ->
+                val subjects = observedSubjects.ifEmpty { listOf(GlucoseSubject.self()) }
+                val previousSelection = _uiState.value.selectedGlucoseSubjectId
+                val desiredSelection = if (hasExplicitGlucoseSubjectSelection) {
+                    previousSelection
+                } else {
+                    null
+                }
+                val resolved = resolveSelectedGlucoseSubject(subjects, desiredSelection)
+                _uiState.update { state ->
+                    state.copy(
+                        glucoseSubjects = subjects,
+                        selectedGlucoseSubjectId = resolved.id
+                    )
+                }
+                val currentState = _uiState.value
+                if (currentState.vitalsGroup == VitalsGroup.GLUCOSE || currentState.vitalsType == VitalsType.GLUCOSE) {
+                    if (activeGlucoseSubjectId != resolved.id || glucoseHistoryJob?.isActive != true) {
+                        loadGlucoseHistory(currentState.selectedPeriod, resolved.id)
+                    }
+                }
+            }
+        }
+
         viewModelScope.launch {
             workoutPreferencesDataStore.preferNativeOverHeavy.collect { preferNative ->
                 _uiState.update { it.copy(preferNativeOverHeavy = preferNative) }
@@ -729,6 +770,7 @@ class CodexViewModel @Inject constructor(
             VitalsGroup.SLEEP -> VitalsType.SLEEP_MIN
             VitalsGroup.TANK -> VitalsType.SANCTUM
             VitalsGroup.HEART -> VitalsType.RHR
+            VitalsGroup.GLUCOSE -> VitalsType.GLUCOSE
             VitalsGroup.MOVE -> VitalsType.STEPS
             VitalsGroup.FUEL -> VitalsType.KCAL_EATEN
             VitalsGroup.DIET -> VitalsType.KCAL_EATEN
@@ -1187,6 +1229,9 @@ class CodexViewModel @Inject constructor(
                         }
                     }
                 }
+                VitalsGroup.GLUCOSE -> {
+                    loadGlucoseHistory(period)
+                }
                 VitalsGroup.MOVE -> {
                     val stepsFlow = rollupDao.getRange("STEPS", startDate, endDate)
                     val kcalTotalFlow = rollupDao.getRange("KCAL_TOTAL", startDate, endDate)
@@ -1511,6 +1556,8 @@ class CodexViewModel @Inject constructor(
                         )
                     }
                 }
+            } else if (type == VitalsType.GLUCOSE) {
+                loadGlucoseHistory(period)
             } else {
                 rollupDao.getRange(type.rollupMetric, startDate, endDate).collect { list ->
                     val points = list
@@ -1529,6 +1576,76 @@ class CodexViewModel @Inject constructor(
                             bodyEntries = emptyList()
                         ) 
                     }
+                }
+            }
+        }
+    }
+
+    fun selectGlucoseSubject(subjectId: String) {
+        val subjects = _uiState.value.glucoseSubjects
+        val resolved = resolveSelectedGlucoseSubject(subjects, subjectId)
+        hasExplicitGlucoseSubjectSelection = true
+        _uiState.update { it.copy(selectedGlucoseSubjectId = resolved.id) }
+        loadGlucoseHistory(_uiState.value.selectedPeriod, resolved.id)
+    }
+
+    private fun loadGlucoseHistory(
+        period: CodexPeriod,
+        subjectId: String = _uiState.value.selectedGlucoseSubject.id
+    ) {
+        val resolvedSubject = resolveSelectedGlucoseSubject(_uiState.value.glucoseSubjects, subjectId)
+        if (glucoseHistoryJob?.isActive == true &&
+            activeGlucosePeriod == period &&
+            activeGlucoseSubjectId == resolvedSubject.id
+        ) {
+            return
+        }
+        glucoseHistoryJob?.cancel()
+        activeGlucosePeriod = period
+        activeGlucoseSubjectId = resolvedSubject.id
+        val (start, end) = getRangeForPeriod(period)
+        val zone = ZoneId.systemDefault()
+        val startMillis = start.toEpochMilli()
+        val endMillis = end.toEpochMilli()
+
+        glucoseHistoryJob = viewModelScope.launch {
+            glucoseRepository.observeHistoryForSubject(resolvedSubject.id, startMillis).collect { readings ->
+                val currentSubject = resolveSelectedGlucoseSubject(
+                    _uiState.value.glucoseSubjects,
+                    resolvedSubject.id
+                )
+                val archive = buildGlucoseCodexArchive(
+                    readings = readings,
+                    startMillis = startMillis,
+                    endMillis = endMillis,
+                    subject = currentSubject,
+                    zone = zone
+                )
+                _uiState.update { state ->
+                    state.copy(
+                        glucoseArchive = archive,
+                        glucosePoints = archive.vitalsPoints,
+                        vitalsData = if (state.vitalsType == VitalsType.GLUCOSE) {
+                            archive.vitalsPoints
+                        } else {
+                            state.vitalsData
+                        },
+                        bodyPartMeasurements = if (state.vitalsType == VitalsType.GLUCOSE) {
+                            emptyList()
+                        } else {
+                            state.bodyPartMeasurements
+                        },
+                        bpDualPoints = if (state.vitalsType == VitalsType.GLUCOSE) {
+                            emptyList()
+                        } else {
+                            state.bpDualPoints
+                        },
+                        bodyEntries = if (state.vitalsType == VitalsType.GLUCOSE) {
+                            emptyList()
+                        } else {
+                            state.bodyEntries
+                        }
+                    )
                 }
             }
         }

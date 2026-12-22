@@ -10,10 +10,13 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.neon.ascent.core.data.glucose.GlucoseSourceProvenanceStore
+import com.neon.ascent.core.data.glucose.GlucoseSubjectStore
 import com.neon.ascent.core.data.glucose.PersistedGlucoseSourceProvenance
 import com.neon.ascent.core.domain.alarm.AlarmRule
 import com.neon.ascent.core.domain.glucose.GlucoseAlarmPreferences
 import com.neon.ascent.core.domain.glucose.GlucoseDataSource
+import com.neon.ascent.core.domain.glucose.GlucoseSubject
+import com.neon.ascent.core.domain.glucose.GlucoseSubjectType
 import com.neon.ascent.core.domain.glucose.NightscoutFallbackPreferences
 import com.neon.ascent.core.domain.glucose.NightscoutFallbackSettings
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -28,12 +31,16 @@ private val Context.followerDataStore: DataStore<Preferences> by preferencesData
 
 /**
  * Persists Dexcom follower runtime state, alarm rule configuration, non-secret Nightscout
- * fallback preferences, and lightweight reading source provenance in Preferences DataStore.
+ * fallback preferences, active follower subject metadata, and lightweight reading source
+ * provenance in Preferences DataStore.
  */
 @Singleton
 class FollowerPreferencesDataStore @Inject constructor(
     @param:ApplicationContext private val context: Context,
-) : GlucoseAlarmPreferences, NightscoutFallbackPreferences, GlucoseSourceProvenanceStore {
+) : GlucoseAlarmPreferences,
+    NightscoutFallbackPreferences,
+    GlucoseSourceProvenanceStore,
+    GlucoseSubjectStore {
     private object Keys {
         val GLUCOSE_FOLLOWER_ENABLED = booleanPreferencesKey("glucose_follower_enabled")
         val HIGH_THRESHOLD = intPreferencesKey("alarm_high_threshold")
@@ -49,6 +56,9 @@ class FollowerPreferencesDataStore @Inject constructor(
         val LAST_ACTIVE_SOURCE = stringPreferencesKey("glucose_last_active_source")
         val LAST_NIGHTSCOUT_READING_TIMESTAMP =
             longPreferencesKey("glucose_last_nightscout_reading_timestamp")
+        val ACTIVE_SUBJECT_ID = stringPreferencesKey("glucose_active_subject_id")
+        val ACTIVE_SUBJECT_TYPE = stringPreferencesKey("glucose_active_subject_type")
+        val ACTIVE_SUBJECT_DISPLAY_NAME = stringPreferencesKey("glucose_active_subject_display_name")
     }
 
     private val dataStore = context.followerDataStore
@@ -147,6 +157,32 @@ class FollowerPreferencesDataStore @Inject constructor(
     override suspend fun setNightscoutTokenReentryPending(pending: Boolean) {
         dataStore.edit { prefs ->
             prefs[Keys.NIGHTSCOUT_TOKEN_REENTRY_PENDING] = pending
+        }
+    }
+
+    /** Emits the persisted active follower [GlucoseSubject], defaulting to [GlucoseSubject.self]. */
+    override val activeSubject: Flow<GlucoseSubject> = dataStore.data.map { prefs ->
+        val rawType = prefs[Keys.ACTIVE_SUBJECT_TYPE]
+        val type = GlucoseSubjectType.entries.firstOrNull { it.name == rawType }
+            ?: GlucoseSubjectType.SELF
+        if (type == GlucoseSubjectType.SELF) {
+            GlucoseSubject.self()
+        } else {
+            val name = prefs[Keys.ACTIVE_SUBJECT_DISPLAY_NAME].orEmpty().trim()
+            val id = prefs[Keys.ACTIVE_SUBJECT_ID].orEmpty().trim()
+            if (name.isBlank()) {
+                GlucoseSubject.self()
+            } else {
+                GlucoseSubject.other(displayName = name, id = id.ifBlank { null })
+            }
+        }
+    }
+
+    override suspend fun setActiveSubject(subject: GlucoseSubject) {
+        dataStore.edit { prefs ->
+            prefs[Keys.ACTIVE_SUBJECT_ID] = subject.id
+            prefs[Keys.ACTIVE_SUBJECT_TYPE] = subject.type.name
+            prefs[Keys.ACTIVE_SUBJECT_DISPLAY_NAME] = subject.resolvedDisplayName
         }
     }
 

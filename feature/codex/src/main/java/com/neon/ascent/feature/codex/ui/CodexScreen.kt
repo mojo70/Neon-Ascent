@@ -75,7 +75,7 @@ import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.time.temporal.TemporalAdjusters
 import java.util.Locale
-import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -294,6 +294,7 @@ fun CodexScreen(
                             onGroupSelected = { viewModel.selectVitalsGroup(it) },
                             onTypeSelected = { viewModel.selectVitalsType(it) },
                             onPeriodSelected = { viewModel.selectPeriod(it) },
+                            onGlucoseSubjectSelected = { viewModel.selectGlucoseSubject(it) },
                             onQuickStampRite = { kind, dur -> viewModel.recordQuickStampRite(kind, dur) },
                             onBfMethodSelected = { viewModel.selectBfMethod(it) },
                             onBpPositionSelected = { viewModel.selectBpPosition(it) },
@@ -758,6 +759,7 @@ fun VitalsWing(
     onGroupSelected: (VitalsGroup) -> Unit = {},
     onTypeSelected: (VitalsType) -> Unit = {},
     onPeriodSelected: (CodexPeriod) -> Unit = {},
+    onGlucoseSubjectSelected: (String) -> Unit = {},
     onQuickStampRite: (String, Int) -> Unit = { _, _ -> },
     onBfMethodSelected: (String) -> Unit = {},
     onBpPositionSelected: (String) -> Unit = {},
@@ -775,7 +777,8 @@ fun VitalsWing(
     var showRecordDialog by remember { mutableStateOf(false) }
     var selectedEditingBpEntry by remember { mutableStateOf<BodyEntryItem?>(null) }
     val isImperial = uiState.isImperial
-    val isCyber = LocalNeonTheme.current.mode == VisualMode.CYBER
+    val theme = LocalNeonTheme.current
+    val isCyber = theme.mode == VisualMode.CYBER
 
     Column(
         modifier = Modifier
@@ -790,19 +793,29 @@ fun VitalsWing(
         ) {
             items(CodexPeriod.entries) { p ->
                 val isSelected = uiState.selectedPeriod == p
+                val selectedChipBg = if (theme.mode == VisualMode.STEVE) {
+                    theme.ink
+                } else {
+                    theme.accent.copy(alpha = 0.2f)
+                }
+                val selectedChipText = if (theme.mode == VisualMode.STEVE) {
+                    theme.canvas
+                } else {
+                    theme.accent
+                }
                 Surface(
                     onClick = { onPeriodSelected(p) },
                     shape = RoundedCornerShape(4.dp),
-                    color = if (isSelected) Color(0xFF00CCFF).copy(alpha = 0.2f) else Color.Transparent,
+                    color = if (isSelected) selectedChipBg else Color.Transparent,
                     border = BorderStroke(
-                        1.dp, 
-                        if (isSelected) Color(0xFF00CCFF) else Color.DarkGray
+                        1.dp,
+                        if (isSelected) theme.accent else theme.hairline
                     ),
                     modifier = Modifier.semantics { contentDescription = "PERIOD_${p.label}" }
                 ) {
                     Text(
                         text = p.label,
-                        color = if (isSelected) Color(0xFF00CCFF) else Color.Gray,
+                        color = if (isSelected) selectedChipText else theme.inkMuted,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace,
@@ -824,6 +837,7 @@ fun VitalsWing(
                 FilterChip(
                     selected = isSelected,
                     onClick = { onGroupSelected(group) },
+                    modifier = Modifier.semantics { contentDescription = "VITALS_GROUP_${group.name}" },
                     label = {
                         Text(
                             group.label,
@@ -833,15 +847,15 @@ fun VitalsWing(
                         )
                     },
                     colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
-                        selectedLabelColor = MaterialTheme.colorScheme.primary,
-                        labelColor = Color.Gray
+                        selectedContainerColor = if (theme.mode == VisualMode.STEVE) theme.ink else theme.accent.copy(alpha = 0.25f),
+                        selectedLabelColor = if (theme.mode == VisualMode.STEVE) theme.canvas else theme.accent,
+                        labelColor = theme.inkMuted
                     ),
                     border = FilterChipDefaults.filterChipBorder(
                         enabled = true,
                         selected = isSelected,
-                        borderColor = Color.DarkGray,
-                        selectedBorderColor = MaterialTheme.colorScheme.primary
+                        borderColor = theme.hairline,
+                        selectedBorderColor = theme.accent
                     )
                 )
             }
@@ -1031,6 +1045,17 @@ fun VitalsWing(
                         customTitle = "DAY_HRV_TIMELINE"
                     )
                 }
+            }
+            VitalsGroup.GLUCOSE -> {
+                GlucoseCodexChart(
+                    archive = uiState.glucoseArchive,
+                    sessionSummaries = uiState.sessionSummaries,
+                    periodLabel = uiState.selectedPeriod.label,
+                    subjects = uiState.glucoseSubjects,
+                    selectedSubject = uiState.selectedGlucoseSubject,
+                    onSubjectSelected = onGlucoseSubjectSelected,
+                    customTitle = "GLUCOSE_TIMELINE"
+                )
             }
             VitalsGroup.MOVE -> {
                 Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
@@ -1294,7 +1319,12 @@ fun VitalsWing(
                     val minStr = formatHeaderValue(minPt, uiState.vitalsType, isImperial)
                     val maxStr = formatHeaderValue(maxPt, uiState.vitalsType, isImperial)
                     
-                    val statsSummary = "${uiState.vitalsType.name}: LATEST $lastStr // 30D RANGE: $minStr - $maxStr"
+                    val metricHeader = if (uiState.vitalsType == VitalsType.GLUCOSE) {
+                        "GLUCOSE (${uiState.selectedGlucoseSubject.resolvedDisplayName.uppercase(Locale.US)})"
+                    } else {
+                        uiState.vitalsType.name
+                    }
+                    val statsSummary = "$metricHeader: LATEST $lastStr // ${uiState.selectedPeriod.label} RANGE: $minStr - $maxStr"
                     if (cleanInsight.isNotBlank()) {
                         "$statsSummary\n\n$cleanInsight"
                     } else {
@@ -1306,13 +1336,13 @@ fun VitalsWing(
             }
 
             Surface(
-                color = Color.White.copy(alpha = 0.03f),
+                color = theme.surface,
                 shape = RoundedCornerShape(4.dp),
-                border = BorderStroke(1.dp, Color(0xFFFF006E).copy(alpha = 0.2f))
+                border = BorderStroke(1.dp, theme.hairline)
             ) {
                 Text(
                     text = textToDisplay,
-                    color = Color.White.copy(alpha = 0.9f),
+                    color = theme.ink,
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
                     modifier = Modifier.padding(12.dp)
@@ -1323,7 +1353,7 @@ fun VitalsWing(
         Spacer(modifier = Modifier.height(100.dp))
     }
 
-    if (showRecordDialog) {
+    if (showRecordDialog && uiState.vitalsGroup == VitalsGroup.BODY) {
         RecordBodyMetricDialog(
             metricType = uiState.vitalsType,
             isImperial = isImperial,
@@ -2245,6 +2275,7 @@ fun formatHeaderValue(value: Double, type: VitalsType, isImperial: Boolean = fal
             String.format(Locale.US, "%.1f H", hours)
         }
         VitalsType.KCAL_TOTAL, VitalsType.KCAL_EATEN -> "${value.toInt()} KCAL"
+        VitalsType.GLUCOSE -> "${value.roundToInt()} mg/dL"
         VitalsType.WEIGHT -> {
             val displayVal = if (isImperial) value * 2.20462262 else value
             val unit = if (isImperial) "LBS" else "KG"
@@ -2277,6 +2308,7 @@ fun formatAxisValue(value: Double, type: VitalsType, isImperial: Boolean = false
             String.format(Locale.US, "%.1fH", hours)
         }
         VitalsType.KCAL_TOTAL, VitalsType.KCAL_EATEN -> "${value.toInt()}"
+        VitalsType.GLUCOSE -> "${value.roundToInt()}"
         VitalsType.WEIGHT -> {
             val displayVal = if (isImperial) value * 2.20462262 else value
             String.format(Locale.US, "%.1f", displayVal)

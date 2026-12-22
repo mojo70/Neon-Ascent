@@ -75,7 +75,7 @@ data class RestoreResult(
 )
 
 data class NeonAscentBackupPayload(
-    val version: Int = 17,
+    val version: Int = 18,
     val exportedAt: String,
     val appVersion: String = "1.0",
     val workoutPayload: WorkoutBackupSection? = null,
@@ -98,7 +98,8 @@ data class NeonAscentBackupPayload(
     val labsFocusPayload: LabsFocusBackupSection? = null,
     val neonChargeLabelsPayload: List<NeonChargeLabelDto>? = null,
     val neonChargeCalibrationPayload: NeonChargeCalibrationDto? = null,
-    val glucosePreferencesPayload: GlucosePreferencesBackupSection? = null
+    val glucosePreferencesPayload: GlucosePreferencesBackupSection? = null,
+    val glucoseArchivePayload: GlucoseArchiveBackupSection? = null
 )
 
 data class NeonChargeLabelDto(
@@ -586,6 +587,32 @@ data class GlucosePreferencesBackupSection(
     val nightscoutUrl: String? = null,
     val nightscoutEnabled: Boolean? = null,
     val nightscoutFallbackAgeMinutes: Int? = null
+)
+
+/**
+ * Backup section (v18+) for subject-separated glucose archive metadata and historical readings.
+ * Strictly excludes all credentials, tokens, and API secrets (Standing Rule #6).
+ */
+data class GlucoseArchiveBackupSection(
+    val activeSubjectId: String = "self",
+    val subjects: List<GlucoseSubjectDto> = emptyList(),
+    val readings: List<GlucoseReadingDto> = emptyList()
+)
+
+data class GlucoseSubjectDto(
+    val id: String,
+    val type: String, // "SELF" or "OTHER"
+    val displayName: String,
+    val createdAtEpochMs: Long = 0L
+)
+
+data class GlucoseReadingDto(
+    val subjectId: String = "self",
+    val timestampEpochMs: Long,
+    val value: Int,
+    val trend: String = "Flat",
+    val rawDt: String? = null,
+    val source: String = "SHARE"
 )
 
 data class RitesBackupSection(

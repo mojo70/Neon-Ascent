@@ -3,9 +3,14 @@ package com.neon.ascent.core.domain.glucose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 
 /**
  * Single source of truth for glucose readings (primary Dexcom Share with optional Nightscout fallback).
+ *
+ * Readings are strictly isolated per [GlucoseSubject] and are never mixed, averaged, or charted
+ * across different people.
  */
 interface GlucoseRepository {
     /**
@@ -31,12 +36,52 @@ interface GlucoseRepository {
     /** Clears any recorded background Nightscout fallback status (e.g., when editing or clearing config). */
     fun clearFallbackStatus() {}
 
-    /** Observes the most recent persisted glucose reading, or null if none exist. */
+    /**
+     * Observes all known [GlucoseSubject] entries (sorted with [GlucoseSubjectType.SELF] first,
+     * followed by [GlucoseSubjectType.OTHER] subjects alphabetically).
+     */
+    fun observeSubjects(): Flow<List<GlucoseSubject>> = flowOf(listOf(GlucoseSubject.self()))
+
+    /**
+     * Observes the currently active follower [GlucoseSubject] (defaults to [GlucoseSubject.self]).
+     */
+    fun observeActiveSubject(): Flow<GlucoseSubject> = flowOf(GlucoseSubject.self())
+
+    /** Updates the active follower [GlucoseSubject] and persists its subject metadata. */
+    suspend fun setActiveSubject(subject: GlucoseSubject) {}
+
+    /** Observes the most recent persisted glucose reading for the active subject, or null if none exist. */
     fun observeLatest(): Flow<GlucoseReading?>
 
     /**
+     * Observes persisted readings for the active subject at or after [sinceTimestampMillis]
+     * (UTC epoch millis), newest first, including both Dexcom Share and Nightscout-mapped readings.
+     */
+    fun observeHistory(sinceTimestampMillis: Long): Flow<List<GlucoseReading>> =
+        observeLatest().map {
+            val now = System.currentTimeMillis()
+            val spanMillis = (now - sinceTimestampMillis).coerceAtLeast(0L)
+            val hours = ((spanMillis + 3_599_999L) / 3_600_000L)
+                .coerceIn(1L, Int.MAX_VALUE.toLong())
+                .toInt()
+            getHistory(hours).filter { it.timestamp >= sinceTimestampMillis }
+        }
+
+    /**
+     * Observes persisted readings strictly filtered to [subjectId] at or after
+     * [sinceTimestampMillis] (UTC epoch millis), newest first.
+     */
+    fun observeHistoryForSubject(
+        subjectId: String,
+        sinceTimestampMillis: Long,
+    ): Flow<List<GlucoseReading>> =
+        observeHistory(sinceTimestampMillis).map { readings ->
+            readings.filter { it.subjectId == subjectId }
+        }
+
+    /**
      * Polls Dexcom Share (and falls back to Nightscout when enabled and needed) for recent
-     * readings and persists them locally.
+     * readings and persists them locally under the active [GlucoseSubject].
      *
      * Returns [GlucoseRefreshResult] so callers can distinguish newly arrived readings
      * ([GlucoseRefreshResult.NewData]), a healthy poll with no new data
@@ -45,7 +90,7 @@ interface GlucoseRepository {
      */
     suspend fun refresh(): GlucoseRefreshResult
 
-    /** Returns persisted readings from the last [hours] hours, newest first. */
+    /** Returns persisted readings for the active subject from the last [hours] hours, newest first. */
     suspend fun getHistory(hours: Int): List<GlucoseReading>
 
     companion object {

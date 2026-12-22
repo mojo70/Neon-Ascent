@@ -8,6 +8,7 @@ package com.neon.ascent.core.domain.glucose
  * @property trend Direction and rate-of-change trend for this reading.
  * @property rawDt Optional raw Dexcom Share DT value (e.g. `"Date(1700000000000-0500)"`).
  * @property source Upstream CGM provider that supplied this reading (for diagnostics/fallback display).
+ * @property subjectId Stable identifier of the [GlucoseSubject] this reading belongs to.
  */
 data class GlucoseReading(
     val value: Int,
@@ -15,6 +16,7 @@ data class GlucoseReading(
     val trend: Trend = Trend.None,
     val rawDt: String? = null,
     val source: GlucoseDataSource = GlucoseDataSource.SHARE,
+    val subjectId: String = GlucoseSubject.SELF_SUBJECT_ID,
 )
 
 /**
