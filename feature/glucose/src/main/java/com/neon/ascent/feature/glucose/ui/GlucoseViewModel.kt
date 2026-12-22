@@ -155,6 +155,7 @@ class GlucoseViewModel internal constructor(
             lastUpdatedMillis = lastUpdated,
             lastSuccessfulPollMillis = effectiveLastSuccessfulPoll,
             hasCredentials = hasCredentials,
+            configuredUsername = if (hasCredentials) credentialStore.getUsername() else null,
             reliabilityStatus = reliabilityStatus,
         )
     }.stateIn(
@@ -253,6 +254,21 @@ class GlucoseViewModel internal constructor(
             )
         }
         refresh()
+    }
+
+    /** Clears stored Dexcom Share credentials and stops background following if active. */
+    fun clearCredentials() {
+        credentialStore.clear()
+        viewModelScope.launch {
+            followerController.stopFollowing()
+        }
+        syncState.update {
+            it.copy(
+                isRefreshing = false,
+                syncError = GlucoseError.CredentialsMissing,
+                evaluationCounter = it.evaluationCounter + 1L,
+            )
+        }
     }
 
     /** Clears transient sync error banners (credential-missing banner remains until configured). */

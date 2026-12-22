@@ -29,6 +29,11 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.fragment.app.FragmentActivity
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.neon.ascent.core.common.LocalNeonTheme
+import com.neon.ascent.core.common.VisualMode
 import com.neon.ascent.core.domain.selfmap.SelfMapIntakeMode
 import com.neon.ascent.ui.CyberButtonShape
 import com.neon.ascent.ui.CyberFrame
@@ -81,11 +86,25 @@ fun SettingsScreen(
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
+    val theme = LocalNeonTheme.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val biometricLockEnabled by viewModel.isBiometricLockEnabled.collectAsState()
     val selfMapIntakeMode by viewModel.selfMapIntakeMode.collectAsState()
     val preferNativeOverHeavy by viewModel.preferNativeOverHeavy.collectAsState()
     val glucoseFollowerEnabled by viewModel.isGlucoseFollowerEnabled.collectAsState()
+    val hasGlucoseCredentials by viewModel.hasGlucoseCredentials.collectAsState()
+    val glucoseSettingsError by viewModel.glucoseSettingsError.collectAsState()
     val biometricAuthManager = remember { BiometricAuthManager(context) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshGlucoseCredentialStatus()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     var showResetDialog by remember { mutableStateOf(false) }
     var showClearSelfMapDialog by remember { mutableStateOf(false) }
@@ -233,6 +252,27 @@ fun SettingsScreen(
 
             CyberFrame(label = "GLUCOSE FOLLOWER") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "DEXCOM SHARE ACCOUNT",
+                            color = theme.inkMuted,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (hasGlucoseCredentials) "CONFIGURED" else "MISSING CREDENTIALS",
+                            color = if (hasGlucoseCredentials) theme.accent else theme.accentDanger,
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
                     ToggleSetting(
                         label = "DEXCOM FOLLOWER SERVICE",
                         checked = glucoseFollowerEnabled,
@@ -242,31 +282,60 @@ fun SettingsScreen(
                         }
                     )
                     Text(
-                        text = if (glucoseFollowerEnabled) {
-                            "ACTIVE — Background polling and critical alarms enabled."
-                        } else {
-                            "INACTIVE — Enable to monitor Dexcom Share readings in the background."
+                        text = when {
+                            glucoseFollowerEnabled ->
+                                "ACTIVE — Background polling and critical alarms enabled."
+                            !hasGlucoseCredentials ->
+                                "SETUP REQUIRED — Sign in to Dexcom Share inside Glucose Monitor to enable background polling."
+                            else ->
+                                "INACTIVE — Enable to monitor Dexcom Share readings in the background."
                         },
-                        color = Color.White.copy(alpha = 0.6f),
-                        fontSize = 11.sp
+                        color = theme.inkMuted,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace
                     )
+
+                    if (glucoseSettingsError != null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(theme.accentDanger.copy(alpha = 0.12f))
+                                .border(1.dp, theme.accentDanger.copy(alpha = 0.6f))
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = glucoseSettingsError.orEmpty(),
+                                color = theme.accentDanger,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
                     Spacer(modifier = Modifier.height(4.dp))
                     Button(
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            viewModel.clearGlucoseSettingsError()
                             onNavigateToGlucose()
                         },
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
                             .clip(CyberButtonShape)
-                            .border(1.dp, Color(0xFF00FF9C), CyberButtonShape),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1A1A1A))
+                            .border(1.dp, theme.accent, CyberButtonShape),
+                        colors = ButtonDefaults.buttonColors(containerColor = theme.surfaceRaised)
                     ) {
                         Text(
-                            "OPEN GLUCOSE MONITOR",
-                            color = Color(0xFF00FF9C),
-                            fontWeight = FontWeight.Black
+                            text = if (hasGlucoseCredentials) {
+                                "OPEN GLUCOSE MONITOR"
+                            } else {
+                                "CONFIGURE DEXCOM & OPEN MONITOR"
+                            },
+                            color = theme.ink,
+                            fontWeight = FontWeight.Black,
+                            fontFamily = FontFamily.Monospace
                         )
                     }
                 }
@@ -627,19 +696,22 @@ fun CyberPinDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
 
 @Composable
 fun ToggleSetting(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    val theme = LocalNeonTheme.current
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, color = Color.White, fontSize = 14.sp)
+        Text(label, color = theme.ink, fontSize = 14.sp)
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = Color(0xFF00FF9C),
-                checkedTrackColor = Color(0xFF00FF9C).copy(alpha = 0.3f),
-                uncheckedThumbColor = Color.DarkGray
+                checkedThumbColor = if (theme.mode == VisualMode.STEVE) theme.canvas else theme.accent,
+                checkedTrackColor = if (theme.mode == VisualMode.STEVE) theme.accent else theme.accent.copy(alpha = 0.3f),
+                uncheckedThumbColor = theme.inkMuted,
+                uncheckedTrackColor = theme.surfaceRaised,
+                uncheckedBorderColor = theme.hairline
             )
         )
     }

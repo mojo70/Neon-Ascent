@@ -29,6 +29,8 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SensorsOff
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -64,6 +66,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -118,6 +121,7 @@ fun GlucoseScreen(
         onTestAlarm = viewModel::triggerTestAlarm,
         onRefresh = viewModel::refresh,
         onSaveCredentials = viewModel::saveCredentials,
+        onClearCredentials = viewModel::clearCredentials,
         onDismissError = viewModel::dismissError,
         onUpdateThresholds = { high, low, urgentLow, timeout, enabled ->
             viewModel.updateThresholds(
@@ -155,6 +159,7 @@ internal fun GlucoseScreenContent(
     ) -> Unit,
     modifier: Modifier = Modifier,
     onTestAlarm: () -> Unit = {},
+    onClearCredentials: () -> Unit = {},
 ) {
     val theme = LocalNeonTheme.current
     var showThresholdDialog by remember { mutableStateOf(false) }
@@ -253,6 +258,13 @@ internal fun GlucoseScreenContent(
                     onEditClick = { showThresholdDialog = true },
                 )
 
+                DexcomAccountCard(
+                    hasCredentials = uiState.hasCredentials,
+                    configuredUsername = uiState.configuredUsername,
+                    isAuthenticationFailed = uiState.error is GlucoseError.AuthenticationFailed,
+                    onConfigureCredentials = { showCredentialsDialog = true },
+                )
+
                 Spacer(modifier = Modifier.height(8.dp))
             }
         }
@@ -280,11 +292,30 @@ internal fun GlucoseScreenContent(
     }
 
     if (showCredentialsDialog) {
+        val authErrorMessage = (uiState.error as? GlucoseError.AuthenticationFailed)
+            ?.detail
+            ?.takeIf { it.isNotBlank() }
+            ?: if (uiState.error is GlucoseError.AuthenticationFailed) {
+                "Dexcom Share rejected the previous login. Verify your username and password."
+            } else {
+                null
+            }
         DexcomCredentialsDialog(
+            initialUsername = uiState.configuredUsername.orEmpty(),
+            hasExistingCredentials = uiState.hasCredentials,
+            authErrorMessage = authErrorMessage,
             onDismiss = { showCredentialsDialog = false },
             onSave = { username, password ->
                 showCredentialsDialog = false
                 onSaveCredentials(username, password)
+            },
+            onClearCredentials = if (uiState.hasCredentials) {
+                {
+                    showCredentialsDialog = false
+                    onClearCredentials()
+                }
+            } else {
+                null
             },
         )
     }
@@ -842,15 +873,134 @@ private fun StopFollowerConfirmationDialog(
 }
 
 @Composable
-private fun DexcomCredentialsDialog(
-    onDismiss: () -> Unit,
-    onSave: (username: String, password: String) -> Unit,
+private fun DexcomAccountCard(
+    hasCredentials: Boolean,
+    configuredUsername: String?,
+    isAuthenticationFailed: Boolean,
+    onConfigureCredentials: () -> Unit,
 ) {
     val theme = LocalNeonTheme.current
-    var username by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
+    val statusZone = when {
+        isAuthenticationFailed -> GlucoseZone.OUT_OF_RANGE
+        !hasCredentials -> GlucoseZone.NEAR_THRESHOLD
+        else -> GlucoseZone.IN_RANGE
+    }
+    val statusColor = glucoseZoneColor(statusZone, theme)
+    val borderColor = when {
+        isAuthenticationFailed -> statusColor.copy(alpha = 0.55f)
+        !hasCredentials -> statusColor.copy(alpha = 0.45f)
+        else -> theme.hairline
+    }
 
-    val canSave = username.isNotBlank() && password.isNotBlank()
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = theme.surface,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, borderColor),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "DEXCOM SHARE // ACCOUNT",
+                    color = theme.inkMuted,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    letterSpacing = 1.2.sp,
+                )
+
+                OutlinedButton(
+                    onClick = onConfigureCredentials,
+                    shape = RoundedCornerShape(6.dp),
+                    border = BorderStroke(1.dp, theme.accent.copy(alpha = 0.6f)),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                    modifier = Modifier.height(36.dp),
+                ) {
+                    Text(
+                        text = if (hasCredentials) "UPDATE" else "SET UP",
+                        color = theme.accent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Key,
+                    contentDescription = null,
+                    tint = statusColor,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = when {
+                            isAuthenticationFailed -> "INVALID CREDENTIALS"
+                            hasCredentials -> configuredUsername ?: "CREDENTIALS SAVED"
+                            else -> "CREDENTIALS REQUIRED"
+                        },
+                        color = if (isAuthenticationFailed || !hasCredentials) statusColor else theme.ink,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = when {
+                            isAuthenticationFailed -> "Share rejected this login — tap Update to re-enter."
+                            hasCredentials -> "Encrypted locally via Android Keystore. Never logged."
+                            else -> "Enter your Dexcom Share login to follow glucose readings."
+                        },
+                        color = theme.inkMuted,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DexcomCredentialsDialog(
+    initialUsername: String = "",
+    hasExistingCredentials: Boolean = false,
+    authErrorMessage: String? = null,
+    onDismiss: () -> Unit,
+    onSave: (username: String, password: String) -> Unit,
+    onClearCredentials: (() -> Unit)? = null,
+) {
+    val theme = LocalNeonTheme.current
+    var username by remember(initialUsername) { mutableStateOf(initialUsername) }
+    var password by remember { mutableStateOf("") }
+    var passwordVisible by remember { mutableStateOf(false) }
+    var attemptedSubmit by remember { mutableStateOf(false) }
+
+    val trimmedUsername = username.trim()
+    val validationError = when {
+        !attemptedSubmit -> null
+        trimmedUsername.isBlank() -> "Enter your Dexcom Share username or email."
+        password.isBlank() -> "Enter your Dexcom Share password."
+        else -> null
+    }
+    val canSave = trimmedUsername.isNotBlank() && password.isNotBlank()
+    val errorColor = glucoseZoneColor(GlucoseZone.OUT_OF_RANGE, theme)
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedBorderColor = theme.accent,
         unfocusedBorderColor = theme.hairline,
@@ -890,6 +1040,23 @@ private fun DexcomCredentialsDialog(
                     fontFamily = FontFamily.Monospace,
                 )
 
+                if (authErrorMessage != null) {
+                    Surface(
+                        color = errorColor.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, errorColor.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = authErrorMessage,
+                            color = errorColor,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier.padding(10.dp),
+                        )
+                    }
+                }
+
                 OutlinedTextField(
                     value = username,
                     onValueChange = { username = it },
@@ -908,45 +1075,92 @@ private fun DexcomCredentialsDialog(
                         Text("Password", fontSize = 11.sp, fontFamily = FontFamily.Monospace)
                     },
                     singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
+                    visualTransformation = if (passwordVisible) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    trailingIcon = {
+                        IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                            Icon(
+                                imageVector = if (passwordVisible) {
+                                    Icons.Default.VisibilityOff
+                                } else {
+                                    Icons.Default.Visibility
+                                },
+                                contentDescription = if (passwordVisible) "Hide password" else "Show password",
+                                tint = theme.inkMuted,
+                            )
+                        }
+                    },
                     colors = fieldColors,
                     modifier = Modifier.fillMaxWidth(),
                 )
 
+                if (validationError != null) {
+                    Text(
+                        text = validationError,
+                        color = errorColor,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    TextButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.height(44.dp),
-                    ) {
-                        Text(
-                            text = "CANCEL",
-                            color = theme.inkMuted,
-                            fontSize = 12.sp,
-                            fontFamily = FontFamily.Monospace,
-                        )
+                    if (hasExistingCredentials && onClearCredentials != null) {
+                        TextButton(
+                            onClick = onClearCredentials,
+                            modifier = Modifier.height(44.dp),
+                        ) {
+                            Text(
+                                text = "CLEAR",
+                                color = errorColor,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                        }
+                    } else {
+                        Spacer(modifier = Modifier.width(1.dp))
                     }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Button(
-                        onClick = { if (canSave) onSave(username, password) },
-                        enabled = canSave,
-                        shape = RoundedCornerShape(6.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = theme.accent,
-                            contentColor = theme.canvas,
-                        ),
-                        modifier = Modifier.height(44.dp),
-                    ) {
-                        Text(
-                            text = "SAVE & SYNC",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace,
-                        )
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.height(44.dp),
+                        ) {
+                            Text(
+                                text = "CANCEL",
+                                color = theme.inkMuted,
+                                fontSize = 12.sp,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Button(
+                            onClick = {
+                                attemptedSubmit = true
+                                if (canSave) onSave(trimmedUsername, password)
+                            },
+                            shape = RoundedCornerShape(6.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = theme.accent,
+                                contentColor = theme.canvas,
+                            ),
+                            modifier = Modifier.height(44.dp),
+                        ) {
+                            Text(
+                                text = "SAVE & SYNC",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                        }
                     }
                 }
             }
@@ -1478,6 +1692,53 @@ private fun GlucoseScreenStevePreview() {
                 lastUpdatedMillis = now - 2 * 60_000L,
                 lastSuccessfulPollMillis = now - 2 * 60_000L,
                 hasCredentials = true,
+                configuredUsername = "runner@neon.ascent",
+                reliabilityStatus = GlucoseReliabilityStatus.HEALTHY,
+            ),
+            nowMillis = now,
+            onBack = {},
+            onStartFollowing = {},
+            onStopFollowing = {},
+            onSnooze = {},
+            onRefresh = {},
+            onSaveCredentials = { _, _ -> },
+            onDismissError = {},
+            onUpdateThresholds = { _, _, _, _, _ -> },
+        )
+    }
+}
+
+@Preview(name = "GlucoseScreen — In Range (Pilot)", showSystemUi = true)
+@Composable
+private fun GlucoseScreenPilotPreview() {
+    val now = 1_700_000_000_000L
+    val sampleValues = listOf(102, 108, 118, 130, 126, 119, 114, 112)
+    val history = sampleValues.mapIndexed { index, value ->
+        val minutesAgo = (sampleValues.lastIndex - index) * 35L + 2L
+        GlucoseReading(
+            value = value,
+            timestamp = now - (minutesAgo * 60_000L),
+            trend = Trend.Flat,
+        )
+    }.reversed()
+
+    CompositionLocalProvider(LocalNeonTheme provides NeonThemeData.pilot()) {
+        GlucoseScreenContent(
+            uiState = GlucoseUiState(
+                latest = history.first(),
+                history = history,
+                alarmDecision = AlarmDecision(
+                    state = AlarmState.Idle,
+                    shouldNotify = false,
+                    message = "",
+                ),
+                isFollowing = true,
+                rule = AlarmRule(),
+                isLoading = false,
+                lastUpdatedMillis = now - 2 * 60_000L,
+                lastSuccessfulPollMillis = now - 2 * 60_000L,
+                hasCredentials = true,
+                configuredUsername = "runner@neon.ascent",
                 reliabilityStatus = GlucoseReliabilityStatus.HEALTHY,
             ),
             nowMillis = now,

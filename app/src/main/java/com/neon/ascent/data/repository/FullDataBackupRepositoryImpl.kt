@@ -55,10 +55,12 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
 import com.neon.ascent.core.data.datastore.BriefPreferencesDataStore
 import com.neon.ascent.core.data.datastore.DirectivePreferencesDataStore
+import com.neon.ascent.core.data.datastore.FollowerPreferencesDataStore
 import com.neon.ascent.core.data.datastore.HealthPreferencesDataStore
 import com.neon.ascent.core.data.datastore.WorkoutPreferencesDataStore
 import com.neon.ascent.core.data.local.dao.LibraryDao
 import com.neon.ascent.core.data.local.dao.RiteSessionDao
+import com.neon.ascent.core.domain.alarm.AlarmRule
 import com.neon.ascent.core.domain.goals.models.DirectiveIntakeMode
 import java.io.File
 import java.time.Instant
@@ -107,6 +109,7 @@ class FullDataBackupRepositoryImpl @Inject constructor(
     private val biohackingProtocolPreferencesDataStore: com.neon.ascent.core.data.datastore.BiohackingProtocolPreferencesDataStore,
     private val biohackingProtocolRepository: com.neon.ascent.core.domain.repository.BiohackingProtocolRepository,
     private val labsFocusPreferencesDataStore: com.neon.ascent.core.data.datastore.LabsFocusPreferencesDataStore,
+    private val followerPreferencesDataStore: FollowerPreferencesDataStore,
     private val riteSessionDao: RiteSessionDao,
     private val libraryDao: LibraryDao,
     private val neonChargeLabelDao: NeonChargeLabelDao,
@@ -1141,8 +1144,21 @@ class FullDataBackupRepositoryImpl @Inject constructor(
             )
         }
 
+        // Glucose follower preferences (v16). Dexcom Share credentials stay strictly excluded
+        // from backups and P2P transfers per Standing Rule #6 (re-entered after restore).
+        val glucoseAlarmRule = followerPreferencesDataStore.alarmRule.first()
+        val glucosePreferencesSection = GlucosePreferencesBackupSection(
+            highThreshold = glucoseAlarmRule.highThreshold,
+            lowThreshold = glucoseAlarmRule.lowThreshold,
+            urgentLowThreshold = glucoseAlarmRule.urgentLowThreshold,
+            noDataTimeoutMinutes = glucoseAlarmRule.noDataTimeoutMinutes,
+            alarmsEnabled = glucoseAlarmRule.enabled,
+            glucoseFollowerEnabled = followerPreferencesDataStore.glucoseFollowerEnabled.first(),
+            snoozeMinutes = followerPreferencesDataStore.snoozeMinutes.first()
+        )
+
         val payload = NeonAscentBackupPayload(
-            version = 15,
+            version = 16,
             exportedAt = now,
             appVersion = "1.0",
             workoutPayload = workoutSection,
@@ -1164,12 +1180,13 @@ class FullDataBackupRepositoryImpl @Inject constructor(
             biohackingProtocolPayload = protocolSection,
             labsFocusPayload = labsFocusSection,
             neonChargeLabelsPayload = chargeLabels.ifEmpty { null },
-            neonChargeCalibrationPayload = chargeCalibrationDto
+            neonChargeCalibrationPayload = chargeCalibrationDto,
+            glucosePreferencesPayload = glucosePreferencesSection
         )
 
         healthPreferencesDataStore.updateLastSyncTime()
         userPreferencesRepository.setLastBackupTimestamp(System.currentTimeMillis())
-        userPreferencesRepository.setLastBackupVersion(15)
+        userPreferencesRepository.setLastBackupVersion(16)
 
         return gson.toJson(payload)
     }
@@ -1219,7 +1236,8 @@ class FullDataBackupRepositoryImpl @Inject constructor(
                 payload.libraryPayload == null &&
                 payload.dietPayload == null &&
                 payload.supplementPayload == null &&
-                payload.biohackingProtocolPayload == null
+                payload.biohackingProtocolPayload == null &&
+                payload.glucosePreferencesPayload == null
             ) {
                 val failure = RestoreResult(success = false, message = "Invalid JSON payload structure: No backup sections found")
                 onProgress?.invoke(RestoreProgress(stage = RestoreStage.FAIL, message = failure.message, error = failure.message))
@@ -2379,6 +2397,46 @@ class FullDataBackupRepositoryImpl @Inject constructor(
                         else -> "IMMEDIATE"
                     }
                     settingsRepository.setBiometricLockTimeout(timeoutStr)
+                }
+            }
+
+            // Glucose follower preferences (v16). Older payloads (v1-v15) omit this section and
+            // leave existing glucose preferences untouched. Credentials are never restored here
+            // and require re-entry into EncryptedDexcomCredentialStore on the target device.
+            payload.glucosePreferencesPayload?.let { glucose ->
+                val defaults = AlarmRule()
+                val urgentLow = if (glucose.urgentLowThreshold > 0) {
+                    glucose.urgentLowThreshold
+                } else {
+                    defaults.urgentLowThreshold
+                }
+                val low = if (glucose.lowThreshold > 0) {
+                    maxOf(glucose.lowThreshold, urgentLow)
+                } else {
+                    maxOf(defaults.lowThreshold, urgentLow)
+                }
+                val high = if (glucose.highThreshold > 0) {
+                    maxOf(glucose.highThreshold, low + 1)
+                } else {
+                    maxOf(defaults.highThreshold, low + 1)
+                }
+                val noDataTimeout = if (glucose.noDataTimeoutMinutes > 0) {
+                    glucose.noDataTimeoutMinutes
+                } else {
+                    defaults.noDataTimeoutMinutes
+                }
+                followerPreferencesDataStore.setAlarmRule(
+                    AlarmRule(
+                        highThreshold = high,
+                        lowThreshold = low,
+                        urgentLowThreshold = urgentLow,
+                        noDataTimeoutMinutes = noDataTimeout,
+                        enabled = glucose.alarmsEnabled
+                    )
+                )
+                followerPreferencesDataStore.setGlucoseFollowerEnabled(glucose.glucoseFollowerEnabled)
+                glucose.snoozeMinutes?.takeIf { it > 0 }?.let { snooze ->
+                    followerPreferencesDataStore.setSnoozeMinutes(snooze)
                 }
             }
 

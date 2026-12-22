@@ -327,6 +327,9 @@ fun AppNavigation(
                                 onAltarClick = {
                                     navController.navigate(Screen.Altar)
                                 },
+                                onGlucoseClick = {
+                                    navController.navigate(Screen.Glucose)
+                                },
                                 onNavigateToGuide = {
                                     coroutineScope.launch {
                                         pagerState.animateScrollToPage(codexIndex) // CODEX
@@ -713,7 +716,13 @@ fun AppNavigation(
             )
         }
 
-        composable<Screen.Glucose> {
+        composable<Screen.Glucose>(
+            deepLinks = listOf(
+                navDeepLink {
+                    uriPattern = "neon-ascent://glucose"
+                }
+            )
+        ) {
             GlucoseScreen(
                 onBack = { navController.popBackStack() }
             )

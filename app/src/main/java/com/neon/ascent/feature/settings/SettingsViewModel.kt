@@ -53,6 +53,7 @@ import com.neon.ascent.core.data.repository.SelfMapRepository
 import com.neon.ascent.core.data.datastore.WorkoutPreferencesDataStore
 import com.neon.ascent.core.domain.goals.models.DirectiveIntakeMode
 import com.neon.ascent.core.domain.selfmap.SelfMapIntakeMode
+import com.neon.ascent.core.data.glucose.DexcomCredentialStore
 import com.neon.ascent.core.domain.workout.models.UnitSystem
 import com.neon.ascent.core.domain.workout.models.WorkoutLayoutMode
 import com.neon.ascent.follower.FollowerController
@@ -88,6 +89,7 @@ class SettingsViewModel @Inject constructor(
     private val ritesRepository: RitesRepository,
     private val googleDriveBackupManager: GoogleDriveBackupManager,
     private val followerController: FollowerController,
+    private val dexcomCredentialStore: DexcomCredentialStore,
     @ApplicationContext private val context: Context
 ) : ViewModel() {
 
@@ -102,6 +104,12 @@ class SettingsViewModel @Inject constructor(
 
     val isGlucoseFollowerEnabled: StateFlow<Boolean> = followerController.isEnabled
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    private val _hasGlucoseCredentials = MutableStateFlow(dexcomCredentialStore.hasCredentials())
+    val hasGlucoseCredentials: StateFlow<Boolean> = _hasGlucoseCredentials.asStateFlow()
+
+    private val _glucoseSettingsError = MutableStateFlow<String?>(null)
+    val glucoseSettingsError: StateFlow<String?> = _glucoseSettingsError.asStateFlow()
 
     val backupFrequency = userPreferencesRepository.backupFrequency
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "DAILY")
@@ -734,7 +742,27 @@ class SettingsViewModel @Inject constructor(
         _backupToastMessage.value = null
     }
 
+    fun refreshGlucoseCredentialStatus() {
+        val configured = dexcomCredentialStore.hasCredentials()
+        _hasGlucoseCredentials.value = configured
+        if (configured) {
+            _glucoseSettingsError.value = null
+        }
+    }
+
+    fun clearGlucoseSettingsError() {
+        _glucoseSettingsError.value = null
+    }
+
     fun setGlucoseFollowerEnabled(enabled: Boolean, launchContext: Context = context) {
+        val configured = dexcomCredentialStore.hasCredentials()
+        _hasGlucoseCredentials.value = configured
+        if (enabled && !configured) {
+            _glucoseSettingsError.value =
+                "Dexcom Share credentials are required. Open Glucose Monitor to sign in."
+            return
+        }
+        _glucoseSettingsError.value = null
         viewModelScope.launch {
             if (enabled) {
                 followerController.startFollower(launchContext)

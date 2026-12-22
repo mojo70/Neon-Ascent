@@ -158,11 +158,24 @@ internal fun glucoseZoneColor(
     zone: GlucoseZone,
     theme: NeonThemeData,
 ): Color {
-    val isLightMode = theme.mode == VisualMode.STEVE
-    return when (zone) {
-        GlucoseZone.IN_RANGE -> if (isLightMode) Color(0xFF1B8A5A) else NeonGreen
-        GlucoseZone.NEAR_THRESHOLD -> if (isLightMode) Color(0xFFB87300) else NeonYellow
-        GlucoseZone.OUT_OF_RANGE -> if (isLightMode) Color(0xFFC62828) else NeonRed
-        GlucoseZone.NO_DATA -> theme.inkMuted
+    return when (theme.mode) {
+        VisualMode.STEVE -> when (zone) {
+            GlucoseZone.IN_RANGE -> Color(0xFF136B44)
+            GlucoseZone.NEAR_THRESHOLD -> Color(0xFF7D4B00)
+            GlucoseZone.OUT_OF_RANGE -> Color(0xFFB71C1C)
+            GlucoseZone.NO_DATA -> theme.inkMuted
+        }
+        VisualMode.PILOT -> when (zone) {
+            GlucoseZone.IN_RANGE -> Color(0xFF66BB6A)
+            GlucoseZone.NEAR_THRESHOLD -> Color(0xFFFFB300)
+            GlucoseZone.OUT_OF_RANGE -> theme.ink
+            GlucoseZone.NO_DATA -> theme.inkMuted
+        }
+        VisualMode.CYBER -> when (zone) {
+            GlucoseZone.IN_RANGE -> NeonGreen
+            GlucoseZone.NEAR_THRESHOLD -> NeonYellow
+            GlucoseZone.OUT_OF_RANGE -> NeonRed
+            GlucoseZone.NO_DATA -> theme.inkMuted
+        }
     }
 }

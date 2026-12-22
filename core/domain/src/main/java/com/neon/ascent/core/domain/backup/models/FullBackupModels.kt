@@ -75,7 +75,7 @@ data class RestoreResult(
 )
 
 data class NeonAscentBackupPayload(
-    val version: Int = 15,
+    val version: Int = 16,
     val exportedAt: String,
     val appVersion: String = "1.0",
     val workoutPayload: WorkoutBackupSection? = null,
@@ -97,7 +97,8 @@ data class NeonAscentBackupPayload(
     val biohackingProtocolPayload: BiohackingProtocolBackupSection? = null,
     val labsFocusPayload: LabsFocusBackupSection? = null,
     val neonChargeLabelsPayload: List<NeonChargeLabelDto>? = null,
-    val neonChargeCalibrationPayload: NeonChargeCalibrationDto? = null
+    val neonChargeCalibrationPayload: NeonChargeCalibrationDto? = null,
+    val glucosePreferencesPayload: GlucosePreferencesBackupSection? = null
 )
 
 data class NeonChargeLabelDto(
@@ -558,6 +559,25 @@ data class PreferencesBackupSection(
     val preferNativeOverHeavy: Boolean? = true,
     val codexStrengthBoardExpanded: Boolean? = true,
     val codexStrengthCurvesExpanded: Boolean? = true
+)
+
+/**
+ * Backup section for Glucose follower preferences (introduced in payload v16).
+ *
+ * Security policy (Standing Rule #6 — No secrets):
+ * Dexcom Share credentials (username, password, cached accountId, and sessionId stored in
+ * Android Keystore-backed `EncryptedDexcomCredentialStore`) are intentionally excluded from
+ * both file backups and P2P QR migrations and must be re-entered on the destination device
+ * after restore.
+ */
+data class GlucosePreferencesBackupSection(
+    val highThreshold: Int = 180,
+    val lowThreshold: Int = 70,
+    val urgentLowThreshold: Int = 55,
+    val noDataTimeoutMinutes: Int = 20,
+    val alarmsEnabled: Boolean = true,
+    val glucoseFollowerEnabled: Boolean = false,
+    val snoozeMinutes: Int? = 15
 )
 
 data class RitesBackupSection(

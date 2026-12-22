@@ -51,5 +51,6 @@ data class GlucoseUiState(
     val lastUpdatedMillis: Long? = null,
     val lastSuccessfulPollMillis: Long? = null,
     val hasCredentials: Boolean = true,
+    val configuredUsername: String? = null,
     val reliabilityStatus: GlucoseReliabilityStatus = GlucoseReliabilityStatus.HEALTHY,
 )

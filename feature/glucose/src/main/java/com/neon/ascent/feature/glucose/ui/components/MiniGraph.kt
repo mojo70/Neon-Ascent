@@ -212,8 +212,8 @@ fun MiniGraph(
                         highThreshold = rule.highThreshold,
                         lowThreshold = rule.lowThreshold,
                         mutedColor = theme.inkMuted,
-                        highColor = nearColor.copy(alpha = 0.85f),
-                        lowColor = outColor.copy(alpha = 0.85f),
+                        highColor = nearColor,
+                        lowColor = outColor,
                         modifier = Modifier
                             .width(34.dp)
                             .fillMaxHeight(),

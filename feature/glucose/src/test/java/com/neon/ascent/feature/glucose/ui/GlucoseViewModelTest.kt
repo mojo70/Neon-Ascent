@@ -498,6 +498,92 @@ class GlucoseViewModelTest {
             collectJob.cancel()
         }
 
+    @Test
+    fun configuredUsername_andClearCredentials_updateStateAndStopFollower() = runTest(testDispatcher) {
+        val now = 1_700_000_000_000L
+        val repository = FakeGlucoseRepository(
+            initialLatest = GlucoseReading(value = 112, timestamp = now - 60_000L),
+        )
+        val controller = FakeGlucoseFollowerController(initialFollowing = true)
+        val preferences = FakeGlucoseAlarmPreferences()
+        val credentials = FakeDexcomCredentialStore(
+            username = "runner@neon.test",
+            password = "secret-password",
+        )
+        val ticker = MutableSharedFlow<Unit>(replay = 1).apply { tryEmit(Unit) }
+
+        val viewModel = GlucoseViewModel(
+            glucoseRepository = repository,
+            followerController = controller,
+            alarmPreferences = preferences,
+            credentialStore = credentials,
+            nowMillis = { now },
+            evaluationTicker = ticker,
+        )
+
+        val collectJob = startCollecting(viewModel)
+        advanceUntilIdle()
+
+        assertTrue(viewModel.uiState.value.hasCredentials)
+        assertEquals("runner@neon.test", viewModel.uiState.value.configuredUsername)
+        assertTrue(viewModel.uiState.value.isFollowing)
+
+        viewModel.clearCredentials()
+        advanceUntilIdle()
+
+        assertFalse(credentials.hasCredentials())
+        assertFalse(viewModel.uiState.value.hasCredentials)
+        assertNull(viewModel.uiState.value.configuredUsername)
+        assertEquals(GlucoseError.CredentialsMissing, viewModel.uiState.value.error)
+        assertEquals(GlucoseReliabilityStatus.CREDENTIALS_REQUIRED, viewModel.uiState.value.reliabilityStatus)
+        assertEquals(1, controller.stopCount)
+        assertFalse(viewModel.uiState.value.isFollowing)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun saveCredentials_withInvalidCredentialsSurfacesAuthenticationFailed() = runTest(testDispatcher) {
+        val now = 1_700_000_000_000L
+        val repository = FakeGlucoseRepository().apply {
+            nextRefreshResult = GlucoseRefreshResult.RequestFailed(
+                reason = GlucoseRefreshFailureReason.AUTHENTICATION_FAILED,
+                message = "Invalid username or password",
+            )
+        }
+        val controller = FakeGlucoseFollowerController(initialFollowing = false)
+        val preferences = FakeGlucoseAlarmPreferences()
+        val credentials = FakeDexcomCredentialStore()
+        val ticker = MutableSharedFlow<Unit>(replay = 1).apply { tryEmit(Unit) }
+
+        val viewModel = GlucoseViewModel(
+            glucoseRepository = repository,
+            followerController = controller,
+            alarmPreferences = preferences,
+            credentialStore = credentials,
+            nowMillis = { now },
+            evaluationTicker = ticker,
+        )
+
+        val collectJob = startCollecting(viewModel)
+        advanceUntilIdle()
+        assertEquals(GlucoseError.CredentialsMissing, viewModel.uiState.value.error)
+
+        viewModel.saveCredentials("  wrong@neon.test  ", "bad-pass")
+        advanceUntilIdle()
+
+        assertEquals("wrong@neon.test", credentials.getUsername())
+        assertEquals("wrong@neon.test", viewModel.uiState.value.configuredUsername)
+        val error = viewModel.uiState.value.error
+        assertTrue(error is GlucoseError.AuthenticationFailed)
+        assertEquals(
+            "Invalid username or password",
+            (error as GlucoseError.AuthenticationFailed).detail,
+        )
+
+        collectJob.cancel()
+    }
+
     private fun TestScope.startCollecting(viewModel: GlucoseViewModel) =
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
             viewModel.uiState.collect()

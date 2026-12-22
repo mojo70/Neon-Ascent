@@ -67,12 +67,14 @@ Use existing theme tokens. No hardcoded neon that breaks STEVE or PILOT.
 
 ## Backup & P2P
 
-Per standing rule, any new preference is part of this workstream:
-- Include glucose preferences (thresholds, no-data timeout, follow flag, alarm enable) in the next payload version
-- Single restore path
-- Round-trip consideration
+Per standing rule (`BackupCompleteness.md`), glucose preferences are included in payload **v16** (`GlucosePreferencesBackupSection` on `NeonAscentBackupPayload`) across both file backup and P2P QR migration via the single `FullDataBackupRepositoryImpl.restoreBackupJson` path:
+- Thresholds (`highThreshold`, `lowThreshold`, `urgentLowThreshold`)
+- No-data timeout (`noDataTimeoutMinutes`)
+- Follow enabled flag (`glucoseFollowerEnabled`)
+- Alarm enable flag (`alarmsEnabled`) and snooze duration (`snoozeMinutes`)
+- Additive & backwards-compatible: v1–v15 backups without `glucosePreferencesPayload` restore cleanly without clobbering local glucose preferences.
 
-Credentials themselves are sensitive; decide whether they are included in backup (encrypted) or require re-entry after restore. Document the choice.
+**Credential policy (Standing Rule #6 — No secrets):** Dexcom Share credentials (username, password, cached `accountId`, and `sessionId` stored in Android Keystore-backed `EncryptedDexcomCredentialStore`) are **intentionally excluded** from backup and P2P payloads and require re-entry on the restored device. Until credentials are re-entered, `GlucoseViewModel` and `SettingsViewModel` safely surface the missing-credentials prompt.
 
 ## Out of Scope
 

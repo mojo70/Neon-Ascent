@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.neon.ascent.feature.settings.SettingsViewModel
 import com.neon.ascent.feature.health.ui.HealthViewModel
+import com.neon.ascent.feature.glucose.ui.components.DeckGlucoseSection
 import com.neon.ascent.feature.biohacking.BiohackingViewModel
 import com.neon.ascent.ui.components.ChargeInspectSheet
 import com.neon.ascent.core.common.*
@@ -600,7 +601,8 @@ fun DashboardScreen(
     onNavigateToWorkout: (String?) -> Unit = {},
     onNavigateToGuide: () -> Unit = {},
     onDirectiveClick: (String) -> Unit = {},
-    onAltarClick: () -> Unit = {}
+    onAltarClick: () -> Unit = {},
+    onGlucoseClick: () -> Unit = {}
 ) {
     val theme = LocalNeonTheme.current
     val userCharacter by viewModel.userCharacter.collectAsState()
@@ -727,6 +729,13 @@ fun DashboardScreen(
                 steps = (vitalsSnapshot?.steps ?: liveMetrics?.stepsToday)?.toInt() ?: 0,
                 kcal = (vitalsSnapshot?.calories ?: liveMetrics?.caloriesToday)?.toInt() ?: 0,
                 streak = state.totalHabitDays
+            )
+
+            Spacer(Modifier.height(10.dp))
+
+            DeckGlucoseSection(
+                onClick = onGlucoseClick,
+                shape = CyberCutShape,
             )
 
             Spacer(Modifier.height(24.dp))
