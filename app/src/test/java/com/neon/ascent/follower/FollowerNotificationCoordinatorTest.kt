@@ -77,7 +77,7 @@ class FollowerNotificationCoordinatorTest {
     }
 
     @Test
-    fun lowAndHighAlarms_useGlucoseAlarmChannelWithoutFullScreenIntent() {
+    fun lowAndHighAlarms_useStandardAlarmChannelWithoutFullScreenIntent() {
         val coordinator = FollowerNotificationCoordinator(zoneId = ZoneOffset.UTC)
         val t0 = 1_700_000_000_000L
 
@@ -86,14 +86,40 @@ class FollowerNotificationCoordinatorTest {
             rule = defaultRule,
             now = t0 + 5_000L,
             lastSuccessfulPollMillis = t0 + 5_000L,
+            subjectLabel = "Alex",
         )
 
         val post = highPlan.alarmAction as AlarmNotificationAction.Post
         assertEquals(FollowerService.ALARM_NOTIFICATION_ID, post.spec.notificationId)
-        assertEquals(GlucoseNotificationChannels.CHANNEL_GLUCOSE_ALARM, post.spec.channelId)
+        assertEquals(GlucoseNotificationChannels.CHANNEL_GLUCOSE_ALARM_STANDARD, post.spec.channelId)
         assertEquals(NotificationPriority.HIGH, post.spec.priority)
         assertFalse(post.spec.useFullScreenIntent)
         assertEquals(AlarmReason.HIGH, post.spec.snoozeReason)
+        assertTrue(post.spec.title.contains("Alex"))
+        assertTrue(highPlan.statusUpdate.title.contains("Alex"))
+    }
+
+    @Test
+    fun customSoundChannels_routeUrgentLowAndStandardAlarmsIndependently() {
+        val coordinator = FollowerNotificationCoordinator(zoneId = ZoneOffset.UTC)
+        val urgentCustom = "glucose_alarm_u_deadbeef"
+        val standardCustom = "glucose_alarm_s_cafebabe"
+
+        val urgentSpec = coordinator.createTestAlarmSpec(
+            reason = AlarmReason.URGENT_LOW,
+            urgentLowChannelId = urgentCustom,
+            standardAlarmChannelId = standardCustom,
+        )
+        val highSpec = coordinator.createTestAlarmSpec(
+            reason = AlarmReason.HIGH,
+            urgentLowChannelId = urgentCustom,
+            standardAlarmChannelId = standardCustom,
+        )
+
+        assertEquals(urgentCustom, urgentSpec.channelId)
+        assertTrue(urgentSpec.useFullScreenIntent)
+        assertEquals(standardCustom, highSpec.channelId)
+        assertFalse(highSpec.useFullScreenIntent)
     }
 
     @Test

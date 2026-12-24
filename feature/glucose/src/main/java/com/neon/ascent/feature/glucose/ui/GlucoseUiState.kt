@@ -2,9 +2,12 @@ package com.neon.ascent.feature.glucose.ui
 
 import com.neon.ascent.core.domain.alarm.AlarmDecision
 import com.neon.ascent.core.domain.alarm.AlarmRule
+import com.neon.ascent.core.domain.glucose.GlucoseAlarmPreferences
+import com.neon.ascent.core.domain.glucose.GlucoseAlarmSounds
 import com.neon.ascent.core.domain.glucose.GlucoseDataSource
 import com.neon.ascent.core.domain.glucose.GlucoseReading
 import com.neon.ascent.core.domain.glucose.GlucoseSubject
+import com.neon.ascent.core.domain.glucose.GlucoseSystemHealth
 import com.neon.ascent.core.domain.glucose.NightscoutFallbackSettings
 
 /**
@@ -71,6 +74,10 @@ data class GlucoseUiState(
     val alarmDecision: AlarmDecision? = null,
     val isFollowing: Boolean = false,
     val rule: AlarmRule = AlarmRule(),
+    val snoozeMinutes: Int = GlucoseAlarmPreferences.DEFAULT_SNOOZE_MINUTES,
+    val alarmSounds: GlucoseAlarmSounds = GlucoseAlarmSounds(),
+    val pollingIntervalSeconds: Int = GlucoseAlarmPreferences.DEFAULT_POLLING_INTERVAL_SECONDS,
+    val systemHealth: GlucoseSystemHealth = GlucoseSystemHealth(),
     val isLoading: Boolean = true,
     val isRefreshing: Boolean = false,
     val error: GlucoseError? = null,

@@ -20,10 +20,14 @@ import com.neon.ascent.core.data.datastore.FollowerPreferencesDataStore
 import com.neon.ascent.core.domain.alarm.AlarmReason
 import com.neon.ascent.core.domain.alarm.AlarmRule
 import com.neon.ascent.core.domain.alarm.NotificationPriority
+import com.neon.ascent.core.domain.glucose.GlucoseAlarmPreferences
+import com.neon.ascent.core.domain.glucose.GlucoseAlarmSounds
 import com.neon.ascent.core.domain.glucose.GlucoseReading
 import com.neon.ascent.core.domain.glucose.GlucoseRefreshFailureReason
 import com.neon.ascent.core.domain.glucose.GlucoseRefreshResult
 import com.neon.ascent.core.domain.glucose.GlucoseRepository
+import com.neon.ascent.core.domain.glucose.GlucoseSubject
+import com.neon.ascent.core.domain.glucose.GlucoseSubjectType
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -70,6 +74,8 @@ class FollowerService : Service() {
     private var observeJob: Job? = null
     private var pollJob: Job? = null
     private var latestReading: GlucoseReading? = null
+    private var latestSubject: GlucoseSubject = GlucoseSubject.self()
+    private var latestAlarmSounds: GlucoseAlarmSounds = GlucoseAlarmSounds()
 
     private val notificationManager: NotificationManager
         get() = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
@@ -133,10 +139,14 @@ class FollowerService : Service() {
             ACTION_START -> {
                 serviceScope.launch {
                     followerPreferencesDataStore.setGlucoseFollowerEnabled(true)
+                    val sounds = followerPreferencesDataStore.alarmSounds.first()
+                    latestAlarmSounds = sounds
+                    glucoseNotificationChannels.ensureAlarmChannels(sounds)
+                    val intervalMillis = followerPreferencesDataStore.pollingIntervalSeconds.first()
+                        .coerceAtLeast(GlucoseAlarmPreferences.MIN_POLLING_INTERVAL_SECONDS) * 1_000L
+                    exactAlarmScheduler.start(intervalMillis = intervalMillis)
                 }
                 logBatteryOptimizationNoteIfRestricted()
-                // Always arm/refresh a live setExactAndAllowWhileIdle alarm and poll immediately.
-                exactAlarmScheduler.start()
                 ensureObserving()
                 triggerPollCycle()
             }
@@ -189,7 +199,12 @@ class FollowerService : Service() {
 
             Log.i(TAG, "FollowerService restarted (START_STICKY); re-arming scheduler and polling immediately")
             logBatteryOptimizationNoteIfRestricted()
-            exactAlarmScheduler.start()
+            val sounds = followerPreferencesDataStore.alarmSounds.first()
+            latestAlarmSounds = sounds
+            glucoseNotificationChannels.ensureAlarmChannels(sounds)
+            val intervalMillis = followerPreferencesDataStore.pollingIntervalSeconds.first()
+                .coerceAtLeast(GlucoseAlarmPreferences.MIN_POLLING_INTERVAL_SECONDS) * 1_000L
+            exactAlarmScheduler.start(intervalMillis = intervalMillis)
             ensureObserving()
             triggerPollCycle()
         }
@@ -207,6 +222,13 @@ class FollowerService : Service() {
         }
     }
 
+    private data class ObservedFollowerState(
+        val reading: GlucoseReading?,
+        val rule: AlarmRule,
+        val sounds: GlucoseAlarmSounds,
+        val subject: GlucoseSubject,
+    )
+
     private fun ensureObserving() {
         if (observeJob?.isActive == true) return
 
@@ -214,12 +236,27 @@ class FollowerService : Service() {
             combine(
                 glucoseRepository.observeLatest(),
                 followerPreferencesDataStore.alarmRule,
-            ) { reading, rule ->
-                reading to rule
-            }.collect { (reading, rule) ->
+                followerPreferencesDataStore.alarmSounds,
+                glucoseRepository.observeActiveSubject(),
+            ) { reading, rule, sounds, subject ->
+                ObservedFollowerState(
+                    reading = reading,
+                    rule = rule,
+                    sounds = sounds,
+                    subject = subject,
+                )
+            }.collect { observed ->
                 evaluationMutex.withLock {
-                    latestReading = reading
-                    evaluateAndActLocked(reading = reading, rule = rule)
+                    latestReading = observed.reading
+                    latestSubject = observed.subject
+                    latestAlarmSounds = observed.sounds
+                    glucoseNotificationChannels.ensureAlarmChannels(observed.sounds)
+                    evaluateAndActLocked(
+                        reading = observed.reading,
+                        rule = observed.rule,
+                        sounds = observed.sounds,
+                        subject = observed.subject,
+                    )
                 }
             }
         }
@@ -268,10 +305,17 @@ class FollowerService : Service() {
                     // fire promptly even if refresh() produced no new reading or failed.
                     val rule = followerPreferencesDataStore.alarmRule.first()
                     val reading = glucoseRepository.observeLatest().first()
+                    val sounds = followerPreferencesDataStore.alarmSounds.first()
+                    val subject = glucoseRepository.observeActiveSubject().first()
                     latestReading = reading
+                    latestSubject = subject
+                    latestAlarmSounds = sounds
+                    glucoseNotificationChannels.ensureAlarmChannels(sounds)
                     evaluateAndActLocked(
                         reading = reading,
                         rule = rule,
+                        sounds = sounds,
+                        subject = subject,
                         pollResult = refreshResult,
                     )
                 }
@@ -310,6 +354,7 @@ class FollowerService : Service() {
                     isTestAlarm = isTestAlarm,
                     reading = latestReading,
                     lastSuccessfulPollMillis = currentLastSuccessfulPollMillis(),
+                    subjectLabel = notificationSubjectLabel(latestSubject),
                 )
 
                 // Always cancel ONLY the alarm notification; never cancel STATUS_NOTIFICATION_ID here.
@@ -331,12 +376,19 @@ class FollowerService : Service() {
 
     private fun handleTestAlarm(reason: AlarmReason) {
         serviceScope.launch {
-            glucoseNotificationChannels.createChannels()
-            if (!glucoseNotificationChannels.isAlarmChannelImportanceSufficient()) {
+            val sounds = followerPreferencesDataStore.alarmSounds.first()
+            val subject = glucoseRepository.observeActiveSubject().first()
+            latestAlarmSounds = sounds
+            latestSubject = subject
+            glucoseNotificationChannels.ensureAlarmChannels(sounds)
+
+            val urgentChannelId = GlucoseNotificationChannels.channelIdForUrgentLow(sounds.urgentLowSoundUri)
+            val standardChannelId = GlucoseNotificationChannels.channelIdForStandardAlarm(sounds.standardAlarmSoundUri)
+            val targetChannelId = if (reason == AlarmReason.URGENT_LOW) urgentChannelId else standardChannelId
+            if (!glucoseNotificationChannels.isAlarmChannelImportanceSufficient(targetChannelId)) {
                 Log.w(
                     TAG,
-                    "Triggering test alarm, but '${GlucoseNotificationChannels.CHANNEL_GLUCOSE_ALARM}' " +
-                        "importance is below IMPORTANCE_HIGH",
+                    "Triggering test alarm, but '$targetChannelId' importance is below IMPORTANCE_HIGH",
                 )
             }
 
@@ -344,7 +396,12 @@ class FollowerService : Service() {
                 followerPreferencesDataStore.glucoseFollowerEnabled.first()
 
             evaluationMutex.withLock {
-                val testSpec = coordinator.createTestAlarmSpec(reason = reason)
+                val testSpec = coordinator.createTestAlarmSpec(
+                    reason = reason,
+                    urgentLowChannelId = urgentChannelId,
+                    standardAlarmChannelId = standardChannelId,
+                    subjectLabel = notificationSubjectLabel(subject),
+                )
                 postNotificationSafely(
                     id = testSpec.notificationId,
                     notification = buildAlarmNotification(testSpec),
@@ -389,17 +446,27 @@ class FollowerService : Service() {
     private fun evaluateAndActLocked(
         reading: GlucoseReading?,
         rule: AlarmRule,
+        sounds: GlucoseAlarmSounds = latestAlarmSounds,
+        subject: GlucoseSubject = latestSubject,
         pollResult: GlucoseRefreshResult? = coordinator.lastPollResult,
     ) {
+        val urgentChannelId = GlucoseNotificationChannels.channelIdForUrgentLow(sounds.urgentLowSoundUri)
+        val standardChannelId = GlucoseNotificationChannels.channelIdForStandardAlarm(sounds.standardAlarmSoundUri)
         val plan = coordinator.evaluate(
             reading = reading,
             rule = rule,
             now = System.currentTimeMillis(),
             lastSuccessfulPollMillis = currentLastSuccessfulPollMillis(),
             pollResult = pollResult,
+            urgentLowChannelId = urgentChannelId,
+            standardAlarmChannelId = standardChannelId,
+            subjectLabel = notificationSubjectLabel(subject),
         )
         applyNotificationPlan(plan)
     }
+
+    private fun notificationSubjectLabel(subject: GlucoseSubject): String? =
+        if (subject.type == GlucoseSubjectType.OTHER) subject.resolvedDisplayName else null
 
     private fun applyNotificationPlan(plan: FollowerNotificationPlan) {
         // Always update the ongoing status notification in place using STATUS_NOTIFICATION_ID.
@@ -410,10 +477,10 @@ class FollowerService : Service() {
 
         when (val alarmAction = plan.alarmAction) {
             is AlarmNotificationAction.Post -> {
-                if (!glucoseNotificationChannels.isAlarmChannelImportanceSufficient()) {
+                if (!glucoseNotificationChannels.isAlarmChannelImportanceSufficient(alarmAction.spec.channelId)) {
                     Log.w(
                         TAG,
-                        "Posting alarm on '${GlucoseNotificationChannels.CHANNEL_GLUCOSE_ALARM}', " +
+                        "Posting alarm on '${alarmAction.spec.channelId}', " +
                             "but channel importance is below IMPORTANCE_HIGH",
                     )
                 }

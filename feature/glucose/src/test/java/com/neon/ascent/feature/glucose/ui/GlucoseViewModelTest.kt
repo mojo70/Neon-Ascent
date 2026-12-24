@@ -5,11 +5,14 @@ import com.neon.ascent.core.domain.alarm.AlarmReason
 import com.neon.ascent.core.domain.alarm.AlarmRule
 import com.neon.ascent.core.domain.alarm.AlarmState
 import com.neon.ascent.core.domain.glucose.GlucoseAlarmPreferences
+import com.neon.ascent.core.domain.glucose.GlucoseAlarmSounds
 import com.neon.ascent.core.domain.glucose.GlucoseFollowerController
 import com.neon.ascent.core.domain.glucose.GlucoseReading
 import com.neon.ascent.core.domain.glucose.GlucoseRefreshFailureReason
 import com.neon.ascent.core.domain.glucose.GlucoseRefreshResult
 import com.neon.ascent.core.domain.glucose.GlucoseRepository
+import com.neon.ascent.core.domain.glucose.GlucoseSubject
+import com.neon.ascent.core.domain.glucose.GlucoseSystemHealth
 import com.neon.ascent.core.domain.glucose.Trend
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -584,6 +587,99 @@ class GlucoseViewModelTest {
         collectJob.cancel()
     }
 
+    @Test
+    fun settingsActions_updateSubjectAlarmSoundsSnoozePollingAndSystemHealth() = runTest(testDispatcher) {
+        val now = 1_700_000_000_000L
+        val repository = FakeGlucoseRepository(
+            initialLatest = GlucoseReading(value = 115, timestamp = now - 30_000L),
+        )
+        val initialHealth = GlucoseSystemHealth(
+            isBatteryOptimizationExempt = false,
+            canScheduleExactAlarms = true,
+            isUrgentLowChannelHealthy = true,
+            isStandardAlarmChannelHealthy = false,
+        )
+        val controller = FakeGlucoseFollowerController(initialSystemHealth = initialHealth)
+        val preferences = FakeGlucoseAlarmPreferences()
+        val credentials = FakeDexcomCredentialStore(username = "user", password = "pw")
+        val ticker = MutableSharedFlow<Unit>(replay = 1).apply { tryEmit(Unit) }
+
+        val viewModel = GlucoseViewModel(
+            glucoseRepository = repository,
+            followerController = controller,
+            alarmPreferences = preferences,
+            credentialStore = credentials,
+            nowMillis = { now },
+            evaluationTicker = ticker,
+        )
+
+        val collectJob = startCollecting(viewModel)
+        advanceUntilIdle()
+
+        assertEquals(initialHealth, viewModel.uiState.value.systemHealth)
+        assertEquals(GlucoseSubject.self(), viewModel.uiState.value.activeSubject)
+
+        // Switch to monitoring someone else and rename while preserving ID
+        viewModel.saveOtherSubject("Alex")
+        advanceUntilIdle()
+        val createdAlex = viewModel.uiState.value.activeSubject
+        assertEquals("Alex", createdAlex.resolvedDisplayName)
+        assertEquals("other_alex", createdAlex.id)
+
+        viewModel.saveOtherSubject("Alexander", existingSubjectId = createdAlex.id)
+        advanceUntilIdle()
+        assertEquals("Alexander", viewModel.uiState.value.activeSubject.resolvedDisplayName)
+        assertEquals(createdAlex.id, viewModel.uiState.value.activeSubject.id)
+
+        viewModel.selectSelfSubject()
+        advanceUntilIdle()
+        assertEquals(GlucoseSubject.self(), viewModel.uiState.value.activeSubject)
+
+        // Update Urgent Low and Standard alarm sound URIs independently
+        val urgentUri = "content://media/internal/audio/media/99"
+        val standardUri = "content://media/internal/audio/media/12"
+        viewModel.updateUrgentLowSoundUri(urgentUri)
+        viewModel.updateStandardAlarmSoundUri(standardUri)
+        advanceUntilIdle()
+
+        assertEquals(urgentUri, viewModel.uiState.value.alarmSounds.urgentLowSoundUri)
+        assertEquals(standardUri, viewModel.uiState.value.alarmSounds.standardAlarmSoundUri)
+        assertEquals(urgentUri, controller.lastUrgentLowSoundUri)
+        assertEquals(standardUri, controller.lastStandardAlarmSoundUri)
+
+        // Reset Urgent Low back to system default
+        viewModel.updateUrgentLowSoundUri(null)
+        advanceUntilIdle()
+        assertNull(viewModel.uiState.value.alarmSounds.urgentLowSoundUri)
+        assertEquals(standardUri, viewModel.uiState.value.alarmSounds.standardAlarmSoundUri)
+
+        // Update snooze duration and polling cadence (clamping below min 60s)
+        viewModel.updateSnoozeMinutes(30)
+        viewModel.updatePollingIntervalSeconds(30)
+        advanceUntilIdle()
+        assertEquals(30, viewModel.uiState.value.snoozeMinutes)
+        assertEquals(60, viewModel.uiState.value.pollingIntervalSeconds)
+        assertEquals(60, controller.lastPollingIntervalSeconds)
+
+        viewModel.updatePollingIntervalSeconds(120)
+        advanceUntilIdle()
+        assertEquals(120, viewModel.uiState.value.pollingIntervalSeconds)
+        assertEquals(120, controller.lastPollingIntervalSeconds)
+
+        // Re-check system health after user fixes permissions
+        controller.nextSystemHealth = GlucoseSystemHealth(
+            isBatteryOptimizationExempt = true,
+            canScheduleExactAlarms = true,
+            isUrgentLowChannelHealthy = true,
+            isStandardAlarmChannelHealthy = true,
+        )
+        viewModel.refreshSystemHealth()
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.systemHealth.allHealthy)
+
+        collectJob.cancel()
+    }
+
     private fun TestScope.startCollecting(viewModel: GlucoseViewModel) =
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
             viewModel.uiState.collect()
@@ -595,6 +691,8 @@ class GlucoseViewModelTest {
     ) : GlucoseRepository {
         private val latestFlow = MutableStateFlow(initialLatest)
         private val lastPollFlow = MutableStateFlow<Long?>(null)
+        private val activeSubjectFlow = MutableStateFlow(GlucoseSubject.self())
+        private val knownSubjectsFlow = MutableStateFlow(listOf(GlucoseSubject.self()))
         override val lastSuccessfulPoll: StateFlow<Long?> = lastPollFlow
         var lastRequestedHistoryHours: Int? = null
             private set
@@ -605,6 +703,18 @@ class GlucoseViewModelTest {
         fun emitLatest(reading: GlucoseReading?, history: List<GlucoseReading>) {
             historyReadings = history
             latestFlow.value = reading
+        }
+
+        override fun observeActiveSubject(): Flow<GlucoseSubject> = activeSubjectFlow
+
+        override fun observeSubjects(): Flow<List<GlucoseSubject>> = knownSubjectsFlow
+
+        override suspend fun setActiveSubject(subject: GlucoseSubject) {
+            activeSubjectFlow.value = subject
+            val updated = linkedMapOf<String, GlucoseSubject>()
+            knownSubjectsFlow.value.forEach { updated[it.id] = it }
+            updated[subject.id] = subject
+            knownSubjectsFlow.value = updated.values.sortedWith(GlucoseSubject.Comparator)
         }
 
         override fun observeLatest(): Flow<GlucoseReading?> = latestFlow
@@ -628,6 +738,7 @@ class GlucoseViewModelTest {
 
     private class FakeGlucoseFollowerController(
         initialFollowing: Boolean = false,
+        initialSystemHealth: GlucoseSystemHealth = GlucoseSystemHealth(),
     ) : GlucoseFollowerController {
         private val followingFlow = MutableStateFlow(initialFollowing)
         var startCount = 0
@@ -637,6 +748,13 @@ class GlucoseViewModelTest {
         var lastSnoozeRequest: Pair<Int, AlarmReason?>? = null
             private set
         val testAlarmRequests = mutableListOf<AlarmReason>()
+        var lastPollingIntervalSeconds: Int? = null
+            private set
+        var lastUrgentLowSoundUri: String? = null
+            private set
+        var lastStandardAlarmSoundUri: String? = null
+            private set
+        var nextSystemHealth: GlucoseSystemHealth = initialSystemHealth
 
         override val isFollowing: Flow<Boolean> = followingFlow
 
@@ -657,17 +775,37 @@ class GlucoseViewModelTest {
         override suspend fun triggerTestAlarm(reason: AlarmReason) {
             testAlarmRequests += reason
         }
+
+        override suspend fun updatePollingIntervalSeconds(seconds: Int) {
+            lastPollingIntervalSeconds = seconds
+        }
+
+        override suspend fun updateUrgentLowSoundUri(uri: String?) {
+            lastUrgentLowSoundUri = uri
+        }
+
+        override suspend fun updateStandardAlarmSoundUri(uri: String?) {
+            lastStandardAlarmSoundUri = uri
+        }
+
+        override suspend fun inspectSystemHealth(): GlucoseSystemHealth = nextSystemHealth
     }
 
     private class FakeGlucoseAlarmPreferences(
         initialRule: AlarmRule = AlarmRule(),
         initialSnoozeMinutes: Int = 15,
+        initialAlarmSounds: GlucoseAlarmSounds = GlucoseAlarmSounds(),
+        initialPollingIntervalSeconds: Int = GlucoseAlarmPreferences.DEFAULT_POLLING_INTERVAL_SECONDS,
     ) : GlucoseAlarmPreferences {
         private val ruleFlow = MutableStateFlow(initialRule)
         private val snoozeFlow = MutableStateFlow(initialSnoozeMinutes)
+        private val soundsFlow = MutableStateFlow(initialAlarmSounds)
+        private val pollingFlow = MutableStateFlow(initialPollingIntervalSeconds)
 
         override val alarmRule: Flow<AlarmRule> = ruleFlow
         override val snoozeMinutes: Flow<Int> = snoozeFlow
+        override val alarmSounds: Flow<GlucoseAlarmSounds> = soundsFlow
+        override val pollingIntervalSeconds: Flow<Int> = pollingFlow
 
         override suspend fun setAlarmRule(rule: AlarmRule) {
             ruleFlow.value = rule
@@ -675,6 +813,18 @@ class GlucoseViewModelTest {
 
         override suspend fun setSnoozeMinutes(minutes: Int) {
             snoozeFlow.value = minutes
+        }
+
+        override suspend fun setUrgentLowSoundUri(uri: String?) {
+            soundsFlow.value = soundsFlow.value.copy(urgentLowSoundUri = uri)
+        }
+
+        override suspend fun setStandardAlarmSoundUri(uri: String?) {
+            soundsFlow.value = soundsFlow.value.copy(standardAlarmSoundUri = uri)
+        }
+
+        override suspend fun setPollingIntervalSeconds(seconds: Int) {
+            pollingFlow.value = seconds
         }
     }
 

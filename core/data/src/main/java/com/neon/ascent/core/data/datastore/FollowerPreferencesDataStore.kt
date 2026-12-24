@@ -14,6 +14,7 @@ import com.neon.ascent.core.data.glucose.GlucoseSubjectStore
 import com.neon.ascent.core.data.glucose.PersistedGlucoseSourceProvenance
 import com.neon.ascent.core.domain.alarm.AlarmRule
 import com.neon.ascent.core.domain.glucose.GlucoseAlarmPreferences
+import com.neon.ascent.core.domain.glucose.GlucoseAlarmSounds
 import com.neon.ascent.core.domain.glucose.GlucoseDataSource
 import com.neon.ascent.core.domain.glucose.GlucoseSubject
 import com.neon.ascent.core.domain.glucose.GlucoseSubjectType
@@ -49,6 +50,9 @@ class FollowerPreferencesDataStore @Inject constructor(
         val NO_DATA_TIMEOUT_MINUTES = intPreferencesKey("alarm_no_data_timeout_minutes")
         val ALARMS_ENABLED = booleanPreferencesKey("alarm_enabled")
         val SNOOZE_MINUTES = intPreferencesKey("alarm_snooze_minutes")
+        val URGENT_LOW_ALARM_SOUND_URI = stringPreferencesKey("alarm_urgent_low_sound_uri")
+        val STANDARD_ALARM_SOUND_URI = stringPreferencesKey("alarm_standard_sound_uri")
+        val POLLING_INTERVAL_SECONDS = intPreferencesKey("glucose_polling_interval_seconds")
         val NIGHTSCOUT_FALLBACK_ENABLED = booleanPreferencesKey("nightscout_fallback_enabled")
         val NIGHTSCOUT_BASE_URL = stringPreferencesKey("nightscout_base_url")
         val NIGHTSCOUT_STALE_THRESHOLD_MINUTES = intPreferencesKey("nightscout_stale_threshold_minutes")
@@ -83,6 +87,20 @@ class FollowerPreferencesDataStore @Inject constructor(
     /** Emits the snooze duration in minutes (default 15 minutes). */
     override val snoozeMinutes: Flow<Int> = dataStore.data.map { prefs ->
         (prefs[Keys.SNOOZE_MINUTES] ?: DEFAULT_SNOOZE_MINUTES).coerceAtLeast(1)
+    }
+
+    /** Emits configured Urgent Low and Standard alarm sound URIs (`null` = system default). */
+    override val alarmSounds: Flow<GlucoseAlarmSounds> = dataStore.data.map { prefs ->
+        GlucoseAlarmSounds(
+            urgentLowSoundUri = prefs[Keys.URGENT_LOW_ALARM_SOUND_URI]?.trim()?.takeIf { it.isNotBlank() },
+            standardAlarmSoundUri = prefs[Keys.STANDARD_ALARM_SOUND_URI]?.trim()?.takeIf { it.isNotBlank() },
+        )
+    }
+
+    /** Emits the background polling cadence in seconds (default 90 seconds, min 60 seconds). */
+    override val pollingIntervalSeconds: Flow<Int> = dataStore.data.map { prefs ->
+        (prefs[Keys.POLLING_INTERVAL_SECONDS] ?: GlucoseAlarmPreferences.DEFAULT_POLLING_INTERVAL_SECONDS)
+            .coerceAtLeast(GlucoseAlarmPreferences.MIN_POLLING_INTERVAL_SECONDS)
     }
 
     /** Emits the persisted non-secret [NightscoutFallbackSettings] (disabled by default). */
@@ -138,6 +156,35 @@ class FollowerPreferencesDataStore @Inject constructor(
     override suspend fun setSnoozeMinutes(minutes: Int) {
         dataStore.edit { prefs ->
             prefs[Keys.SNOOZE_MINUTES] = minutes.coerceAtLeast(1)
+        }
+    }
+
+    override suspend fun setUrgentLowSoundUri(uri: String?) {
+        val clean = uri?.trim()?.takeIf { it.isNotBlank() }
+        dataStore.edit { prefs ->
+            if (clean != null) {
+                prefs[Keys.URGENT_LOW_ALARM_SOUND_URI] = clean
+            } else {
+                prefs.remove(Keys.URGENT_LOW_ALARM_SOUND_URI)
+            }
+        }
+    }
+
+    override suspend fun setStandardAlarmSoundUri(uri: String?) {
+        val clean = uri?.trim()?.takeIf { it.isNotBlank() }
+        dataStore.edit { prefs ->
+            if (clean != null) {
+                prefs[Keys.STANDARD_ALARM_SOUND_URI] = clean
+            } else {
+                prefs.remove(Keys.STANDARD_ALARM_SOUND_URI)
+            }
+        }
+    }
+
+    override suspend fun setPollingIntervalSeconds(seconds: Int) {
+        dataStore.edit { prefs ->
+            prefs[Keys.POLLING_INTERVAL_SECONDS] =
+                seconds.coerceAtLeast(GlucoseAlarmPreferences.MIN_POLLING_INTERVAL_SECONDS)
         }
     }
 

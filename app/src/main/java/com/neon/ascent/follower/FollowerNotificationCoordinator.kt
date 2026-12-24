@@ -90,6 +90,9 @@ internal class FollowerNotificationCoordinator(
         now: Long,
         lastSuccessfulPollMillis: Long?,
         pollResult: GlucoseRefreshResult? = lastPollResult,
+        urgentLowChannelId: String = GlucoseNotificationChannels.CHANNEL_GLUCOSE_ALARM,
+        standardAlarmChannelId: String = GlucoseNotificationChannels.CHANNEL_GLUCOSE_ALARM_STANDARD,
+        subjectLabel: String? = null,
     ): FollowerNotificationPlan {
         lastPollResult = pollResult
         val decision = alarmEngine.evaluate(
@@ -104,11 +107,18 @@ internal class FollowerNotificationCoordinator(
         val statusSpec = buildStatusSpec(
             reading = reading,
             lastSuccessfulPollMillis = lastSuccessfulPollMillis,
+            subjectLabel = subjectLabel,
         )
 
         val alarmAction = when {
             decision.shouldNotify -> AlarmNotificationAction.Post(
-                buildAlarmSpec(decision = decision, reading = reading),
+                buildAlarmSpec(
+                    decision = decision,
+                    reading = reading,
+                    urgentLowChannelId = urgentLowChannelId,
+                    standardAlarmChannelId = standardAlarmChannelId,
+                    subjectLabel = subjectLabel,
+                ),
             )
 
             decision.state is AlarmState.Idle || decision.state is AlarmState.Snoozed ->
@@ -140,6 +150,7 @@ internal class FollowerNotificationCoordinator(
         isTestAlarm: Boolean,
         reading: GlucoseReading?,
         lastSuccessfulPollMillis: Long?,
+        subjectLabel: String? = null,
     ): FollowerNotificationPlan {
         if (!isTestAlarm) {
             val targetReason = when (val state = currentState) {
@@ -163,6 +174,7 @@ internal class FollowerNotificationCoordinator(
             statusUpdate = buildStatusSpec(
                 reading = reading,
                 lastSuccessfulPollMillis = lastSuccessfulPollMillis,
+                subjectLabel = subjectLabel,
             ),
             alarmAction = AlarmNotificationAction.Cancel,
         )
@@ -175,12 +187,15 @@ internal class FollowerNotificationCoordinator(
     fun buildStatusSpec(
         reading: GlucoseReading?,
         lastSuccessfulPollMillis: Long?,
+        subjectLabel: String? = null,
     ): StatusNotificationSpec {
-        val title = if (reading != null) {
+        val cleanSubject = subjectLabel?.trim()?.takeIf { it.isNotBlank() }
+        val baseTitle = if (reading != null) {
             formatReadingTitle(reading)
         } else {
             "Glucose Follower"
         }
+        val title = if (cleanSubject != null) "$baseTitle · $cleanSubject" else baseTitle
 
         val contentText = when (val state = currentState) {
             is AlarmState.Active -> lastDecisionMessage.ifBlank { "Alarm active: ${state.reason.name}" }
@@ -205,9 +220,15 @@ internal class FollowerNotificationCoordinator(
      * Builds a forced high-priority test alarm notification spec that works even without live
      * glucose data and does not overwrite real [currentState].
      */
-    fun createTestAlarmSpec(reason: AlarmReason = AlarmReason.URGENT_LOW): AlarmNotificationSpec {
+    fun createTestAlarmSpec(
+        reason: AlarmReason = AlarmReason.URGENT_LOW,
+        urgentLowChannelId: String = GlucoseNotificationChannels.CHANNEL_GLUCOSE_ALARM,
+        standardAlarmChannelId: String = GlucoseNotificationChannels.CHANNEL_GLUCOSE_ALARM_STANDARD,
+        subjectLabel: String? = null,
+    ): AlarmNotificationSpec {
         val isUrgentLow = reason == AlarmReason.URGENT_LOW
-        val title = when (reason) {
+        val cleanSubject = subjectLabel?.trim()?.takeIf { it.isNotBlank() }
+        val baseTitle = when (reason) {
             AlarmReason.URGENT_LOW -> "TEST ALARM — URGENT LOW"
             AlarmReason.LOW -> "TEST ALARM — Low Glucose"
             AlarmReason.HIGH -> "TEST ALARM — High Glucose"
@@ -215,15 +236,17 @@ internal class FollowerNotificationCoordinator(
             AlarmReason.RAPID_RISE -> "TEST ALARM — Rapid Rise"
             AlarmReason.RAPID_FALL -> "TEST ALARM — Rapid Fall"
         }
+        val title = if (cleanSubject != null) "$baseTitle ($cleanSubject)" else baseTitle
+        val channelId = if (isUrgentLow) urgentLowChannelId else standardAlarmChannelId
         val body = if (isUrgentLow) {
-            "Simulated urgent low alert on glucose_alarm channel (full-screen capable). Tap Dismiss to clear."
+            "Simulated urgent low alert (full-screen capable). Tap Dismiss to clear."
         } else {
-            "Simulated high-priority glucose alert on glucose_alarm channel. Tap Dismiss to clear."
+            "Simulated standard glucose alert (High / Low / No-Data tone). Tap Dismiss to clear."
         }
 
         return AlarmNotificationSpec(
             notificationId = FollowerService.ALARM_NOTIFICATION_ID,
-            channelId = GlucoseNotificationChannels.CHANNEL_GLUCOSE_ALARM,
+            channelId = channelId,
             title = title,
             body = body,
             priority = if (isUrgentLow) NotificationPriority.MAX else NotificationPriority.HIGH,
@@ -236,10 +259,14 @@ internal class FollowerNotificationCoordinator(
     private fun buildAlarmSpec(
         decision: AlarmDecision,
         reading: GlucoseReading?,
+        urgentLowChannelId: String,
+        standardAlarmChannelId: String,
+        subjectLabel: String?,
     ): AlarmNotificationSpec {
         val activeState = decision.state as? AlarmState.Active
         val reason = activeState?.reason
-        val title = when (reason) {
+        val cleanSubject = subjectLabel?.trim()?.takeIf { it.isNotBlank() }
+        val baseTitle = when (reason) {
             AlarmReason.URGENT_LOW -> "URGENT LOW GLUCOSE"
             AlarmReason.LOW -> "Low Glucose Alarm"
             AlarmReason.HIGH -> "High Glucose Alarm"
@@ -248,9 +275,10 @@ internal class FollowerNotificationCoordinator(
             AlarmReason.RAPID_FALL -> "Rapid Glucose Fall"
             null -> "Glucose Alarm"
         }
+        val title = if (cleanSubject != null) "$baseTitle ($cleanSubject)" else baseTitle
 
         val body = buildString {
-            append(decision.message.ifBlank { title })
+            append(decision.message.ifBlank { baseTitle })
             if (reading != null && reading.trend != Trend.None && reason != AlarmReason.NO_DATA) {
                 append(" ")
                 append(reading.trend.arrow)
@@ -259,10 +287,11 @@ internal class FollowerNotificationCoordinator(
 
         val isUrgentLow = reason == AlarmReason.URGENT_LOW ||
             decision.notificationPriority == NotificationPriority.MAX
+        val channelId = if (isUrgentLow) urgentLowChannelId else standardAlarmChannelId
 
         return AlarmNotificationSpec(
             notificationId = FollowerService.ALARM_NOTIFICATION_ID,
-            channelId = GlucoseNotificationChannels.CHANNEL_GLUCOSE_ALARM,
+            channelId = channelId,
             title = title,
             body = body,
             priority = decision.notificationPriority,

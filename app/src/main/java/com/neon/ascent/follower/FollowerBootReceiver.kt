@@ -33,12 +33,14 @@ class FollowerBootReceiver : BroadcastReceiver() {
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 val shouldRun = followerPreferencesDataStore.glucoseFollowerEnabled.first()
+                val intervalMillis = followerPreferencesDataStore.pollingIntervalSeconds.first()
+                    .coerceAtLeast(com.neon.ascent.core.domain.glucose.GlucoseAlarmPreferences.MIN_POLLING_INTERVAL_SECONDS) * 1_000L
                 handleBootDecision(
                     action = action,
                     shouldRun = shouldRun,
                     onRestart = {
                         Log.i(TAG, "Restarting FollowerService and ExactAlarmScheduler after $action")
-                        exactAlarmScheduler.start()
+                        exactAlarmScheduler.start(intervalMillis = intervalMillis)
                         try {
                             FollowerService.start(context)
                         } catch (e: IllegalStateException) {

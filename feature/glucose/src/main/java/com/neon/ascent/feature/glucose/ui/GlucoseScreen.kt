@@ -1,5 +1,6 @@
 package com.neon.ascent.feature.glucose.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -28,7 +29,7 @@ import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SensorsOff
-import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Warning
@@ -49,6 +50,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -73,6 +75,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.neon.ascent.core.common.LocalNeonTheme
 import com.neon.ascent.core.common.NeonThemeData
@@ -82,11 +87,11 @@ import com.neon.ascent.core.domain.alarm.AlarmRule
 import com.neon.ascent.core.domain.alarm.AlarmState
 import com.neon.ascent.core.domain.alarm.NotificationPriority
 import com.neon.ascent.core.domain.glucose.GlucoseReading
+import com.neon.ascent.core.domain.glucose.GlucoseSubject
 import com.neon.ascent.core.domain.glucose.Trend
 import com.neon.ascent.feature.glucose.ui.components.AlarmControls
 import com.neon.ascent.feature.glucose.ui.components.GlucoseZone
 import com.neon.ascent.feature.glucose.ui.components.MiniGraph
-import com.neon.ascent.feature.glucose.ui.components.NightscoutSettingsCard
 import com.neon.ascent.feature.glucose.ui.components.NightscoutSettingsDialog
 import com.neon.ascent.feature.glucose.ui.components.ReadingCard
 import com.neon.ascent.feature.glucose.ui.components.formatLastSuccessfulPoll
@@ -104,7 +109,18 @@ fun GlucoseScreen(
     viewModel: GlucoseViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val lifecycleOwner = LocalLifecycleOwner.current
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshSystemHealth()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -120,7 +136,8 @@ fun GlucoseScreen(
         onStartFollowing = viewModel::startFollowing,
         onStopFollowing = viewModel::stopFollowing,
         onSnooze = viewModel::snooze,
-        onTestAlarm = viewModel::triggerTestAlarm,
+        onTestAlarm = { viewModel.triggerTestAlarm(AlarmReason.URGENT_LOW) },
+        onTestStandardAlarm = { viewModel.triggerTestAlarm(AlarmReason.HIGH) },
         onRefresh = viewModel::refresh,
         onSaveCredentials = viewModel::saveCredentials,
         onClearCredentials = viewModel::clearCredentials,
@@ -141,6 +158,18 @@ fun GlucoseScreen(
         onClearNightscoutSettings = viewModel::clearNightscoutSettings,
         onResetNightscoutConnectionState = viewModel::resetNightscoutConnectionState,
         onDismissNightscoutTokenReentryHint = viewModel::dismissNightscoutTokenReentryHint,
+        onSelectSelfSubject = viewModel::selectSelfSubject,
+        onSaveOtherSubject = viewModel::saveOtherSubject,
+        onSelectSubject = viewModel::selectSubject,
+        onUpdateUrgentLowSoundUri = viewModel::updateUrgentLowSoundUri,
+        onUpdateStandardAlarmSoundUri = viewModel::updateStandardAlarmSoundUri,
+        onUpdateSnoozeMinutes = viewModel::updateSnoozeMinutes,
+        onUpdatePollingIntervalSeconds = viewModel::updatePollingIntervalSeconds,
+        onRefreshSystemHealth = viewModel::refreshSystemHealth,
+        onRequestBatteryOptimization = viewModel::requestBatteryOptimizationExemption,
+        onOpenExactAlarmSettings = viewModel::openExactAlarmSettings,
+        onOpenUrgentLowChannelSettings = { viewModel.openAlarmChannelSettings(isUrgentLow = true) },
+        onOpenStandardChannelSettings = { viewModel.openAlarmChannelSettings(isUrgentLow = false) },
         modifier = modifier,
     )
 }
@@ -168,6 +197,7 @@ internal fun GlucoseScreenContent(
     ) -> Unit,
     modifier: Modifier = Modifier,
     onTestAlarm: () -> Unit = {},
+    onTestStandardAlarm: () -> Unit = {},
     onClearCredentials: () -> Unit = {},
     onToggleNightscoutEnabled: (Boolean) -> Unit = {},
     onSaveNightscoutSettings: (
@@ -186,125 +216,151 @@ internal fun GlucoseScreenContent(
     onClearNightscoutSettings: () -> Unit = {},
     onResetNightscoutConnectionState: () -> Unit = {},
     onDismissNightscoutTokenReentryHint: () -> Unit = {},
+    onSelectSelfSubject: () -> Unit = {},
+    onSaveOtherSubject: (displayName: String, existingSubjectId: String?) -> Unit = { _, _ -> },
+    onSelectSubject: (GlucoseSubject) -> Unit = {},
+    onUpdateUrgentLowSoundUri: (String?) -> Unit = {},
+    onUpdateStandardAlarmSoundUri: (String?) -> Unit = {},
+    onUpdateSnoozeMinutes: (Int) -> Unit = {},
+    onUpdatePollingIntervalSeconds: (Int) -> Unit = {},
+    onRefreshSystemHealth: () -> Unit = {},
+    onRequestBatteryOptimization: () -> Unit = {},
+    onOpenExactAlarmSettings: () -> Unit = {},
+    onOpenUrgentLowChannelSettings: () -> Unit = {},
+    onOpenStandardChannelSettings: () -> Unit = {},
 ) {
     val theme = LocalNeonTheme.current
+    var showSettings by remember { mutableStateOf(false) }
     var showThresholdDialog by remember { mutableStateOf(false) }
     var showStopConfirmDialog by remember { mutableStateOf(false) }
     var showCredentialsDialog by remember { mutableStateOf(false) }
     var showNightscoutDialog by remember { mutableStateOf(false) }
 
-    Scaffold(
-        modifier = modifier.fillMaxSize(),
-        containerColor = theme.canvas,
-        topBar = {
-            GlucoseTopBar(
-                onBack = onBack,
-                onEditThresholds = { showThresholdDialog = true },
-            )
-        },
-        bottomBar = {
-            if (!uiState.isLoading) {
-                GlucoseSyncFooterBar(
-                    lastSuccessfulPollMillis = uiState.lastSuccessfulPollMillis,
-                    lastUpdatedMillis = uiState.lastUpdatedMillis,
-                    nowMillis = nowMillis,
-                    reliabilityStatus = uiState.reliabilityStatus,
-                    isRefreshing = uiState.isRefreshing,
-                    onRefresh = onRefresh,
-                )
-            }
-        },
-    ) { innerPadding ->
-        if (uiState.isLoading) {
-            GlucoseLoadingState(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-                    .navigationBarsPadding(),
-            )
-        } else {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                when {
-                    uiState.error != null -> {
-                        GlucoseErrorBanner(
-                            error = uiState.error,
-                            lastSuccessfulPollMillis = uiState.lastSuccessfulPollMillis,
-                            nowMillis = nowMillis,
-                            isRefreshing = uiState.isRefreshing,
-                            onConfigureCredentials = { showCredentialsDialog = true },
-                            onRetry = onRefresh,
-                            onDismiss = onDismissError,
-                        )
-                    }
+    BackHandler(enabled = showSettings) {
+        showSettings = false
+    }
 
-                    uiState.reliabilityStatus == GlucoseReliabilityStatus.NO_SENSOR_DATA -> {
-                        SensorNoDataBanner(
-                            lastSuccessfulPollMillis = uiState.lastSuccessfulPollMillis,
-                            nowMillis = nowMillis,
-                        )
-                    }
-                }
-
-                ReadingCard(
-                    reading = uiState.latest,
-                    rule = uiState.rule,
-                    nowMillis = nowMillis,
-                    reliabilityStatus = uiState.reliabilityStatus,
-                )
-
-                MiniGraph(
-                    history = uiState.history,
-                    rule = uiState.rule,
-                    nowMillis = nowMillis,
-                )
-
-                AlarmControls(
-                    alarmDecision = uiState.alarmDecision,
-                    isFollowing = uiState.isFollowing,
-                    alarmsEnabled = uiState.rule.enabled,
-                    hasCredentials = uiState.hasCredentials,
-                    onStartFollowing = onStartFollowing,
-                    onStopFollowing = { showStopConfirmDialog = true },
-                    onSnooze = onSnooze,
-                    onConfigureCredentials = { showCredentialsDialog = true },
-                    onTestAlarm = onTestAlarm,
-                )
-
-                ThresholdSummaryCard(
-                    rule = uiState.rule,
-                    onToggleAlarmsEnabled = { enabled ->
-                        onUpdateThresholds(null, null, null, null, enabled)
+    if (showSettings) {
+        GlucoseSettingsScreen(
+            uiState = uiState,
+            onBack = { showSettings = false },
+            onSelectSelfSubject = onSelectSelfSubject,
+            onSaveOtherSubject = onSaveOtherSubject,
+            onSelectSubject = onSelectSubject,
+            onUpdateUrgentLowSoundUri = onUpdateUrgentLowSoundUri,
+            onUpdateStandardAlarmSoundUri = onUpdateStandardAlarmSoundUri,
+            onTestUrgentLowAlarm = onTestAlarm,
+            onTestStandardAlarm = onTestStandardAlarm,
+            onUpdateSnoozeMinutes = onUpdateSnoozeMinutes,
+            onUpdatePollingIntervalSeconds = onUpdatePollingIntervalSeconds,
+            onToggleAlarmsEnabled = { enabled ->
+                onUpdateThresholds(null, null, null, null, enabled)
+            },
+            onEditThresholds = { showThresholdDialog = true },
+            onConfigureCredentials = { showCredentialsDialog = true },
+            onToggleNightscoutEnabled = onToggleNightscoutEnabled,
+            onConfigureNightscout = { showNightscoutDialog = true },
+            onRetryNightscoutTest = onRetryNightscoutTest,
+            onDismissNightscoutTokenReentryHint = onDismissNightscoutTokenReentryHint,
+            onRequestBatteryOptimization = onRequestBatteryOptimization,
+            onOpenExactAlarmSettings = onOpenExactAlarmSettings,
+            onOpenUrgentLowChannelSettings = onOpenUrgentLowChannelSettings,
+            onOpenStandardChannelSettings = onOpenStandardChannelSettings,
+            modifier = modifier,
+        )
+    } else {
+        Scaffold(
+            modifier = modifier.fillMaxSize(),
+            containerColor = theme.canvas,
+            topBar = {
+                GlucoseTopBar(
+                    activeSubject = uiState.activeSubject,
+                    hasHealthWarning = !uiState.systemHealth.allHealthy,
+                    onBack = onBack,
+                    onOpenSettings = {
+                        onRefreshSystemHealth()
+                        showSettings = true
                     },
-                    onEditClick = { showThresholdDialog = true },
                 )
-
-                DexcomAccountCard(
-                    hasCredentials = uiState.hasCredentials,
-                    configuredUsername = uiState.configuredUsername,
-                    isAuthenticationFailed = uiState.error is GlucoseError.AuthenticationFailed,
-                    onConfigureCredentials = { showCredentialsDialog = true },
+            },
+            bottomBar = {
+                if (!uiState.isLoading) {
+                    GlucoseSyncFooterBar(
+                        lastSuccessfulPollMillis = uiState.lastSuccessfulPollMillis,
+                        lastUpdatedMillis = uiState.lastUpdatedMillis,
+                        nowMillis = nowMillis,
+                        reliabilityStatus = uiState.reliabilityStatus,
+                        isRefreshing = uiState.isRefreshing,
+                        onRefresh = onRefresh,
+                    )
+                }
+            },
+        ) { innerPadding ->
+            if (uiState.isLoading) {
+                GlucoseLoadingState(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .navigationBarsPadding(),
                 )
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    when {
+                        uiState.error != null -> {
+                            GlucoseErrorBanner(
+                                error = uiState.error,
+                                lastSuccessfulPollMillis = uiState.lastSuccessfulPollMillis,
+                                nowMillis = nowMillis,
+                                isRefreshing = uiState.isRefreshing,
+                                onConfigureCredentials = { showCredentialsDialog = true },
+                                onRetry = onRefresh,
+                                onDismiss = onDismissError,
+                            )
+                        }
 
-                NightscoutSettingsCard(
-                    settings = uiState.nightscoutSettings,
-                    hasSavedSecret = uiState.hasNightscoutSecret,
-                    connectionState = uiState.nightscoutConnectionState,
-                    activeSource = uiState.activeSource,
-                    tokenReentryNeeded = uiState.nightscoutTokenReentryNeeded,
-                    onToggleEnabled = onToggleNightscoutEnabled,
-                    onConfigureClick = { showNightscoutDialog = true },
-                    onRetryTest = onRetryNightscoutTest,
-                    onDismissTokenReentryHint = onDismissNightscoutTokenReentryHint,
-                )
+                        uiState.reliabilityStatus == GlucoseReliabilityStatus.NO_SENSOR_DATA -> {
+                            SensorNoDataBanner(
+                                lastSuccessfulPollMillis = uiState.lastSuccessfulPollMillis,
+                                nowMillis = nowMillis,
+                            )
+                        }
+                    }
 
-                Spacer(modifier = Modifier.height(8.dp))
+                    ReadingCard(
+                        reading = uiState.latest,
+                        rule = uiState.rule,
+                        nowMillis = nowMillis,
+                        reliabilityStatus = uiState.reliabilityStatus,
+                    )
+
+                    MiniGraph(
+                        history = uiState.history,
+                        rule = uiState.rule,
+                        nowMillis = nowMillis,
+                    )
+
+                    AlarmControls(
+                        alarmDecision = uiState.alarmDecision,
+                        isFollowing = uiState.isFollowing,
+                        alarmsEnabled = uiState.rule.enabled,
+                        snoozeMinutes = uiState.snoozeMinutes,
+                        hasCredentials = uiState.hasCredentials,
+                        onStartFollowing = onStartFollowing,
+                        onStopFollowing = { showStopConfirmDialog = true },
+                        onSnooze = onSnooze,
+                        onConfigureCredentials = { showCredentialsDialog = true },
+                        onTestAlarm = onTestAlarm,
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
             }
         }
     }
@@ -393,10 +449,13 @@ internal fun GlucoseScreenContent(
 
 @Composable
 private fun GlucoseTopBar(
+    activeSubject: GlucoseSubject,
+    hasHealthWarning: Boolean,
     onBack: () -> Unit,
-    onEditThresholds: () -> Unit,
+    onOpenSettings: () -> Unit,
 ) {
     val theme = LocalNeonTheme.current
+    val warningColor = glucoseZoneColor(GlucoseZone.NEAR_THRESHOLD, theme)
     Surface(
         color = theme.canvas,
         modifier = Modifier
@@ -411,7 +470,10 @@ private fun GlucoseTopBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f),
+                ) {
                     IconButton(onClick = onBack) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
@@ -430,21 +492,38 @@ private fun GlucoseTopBar(
                             letterSpacing = 1.2.sp,
                         )
                         Text(
-                            text = "DEXCOM SHARE // LIVE TELEMETRY",
+                            text = "MONITORING: ${activeSubject.resolvedDisplayName.uppercase()} // LIVE TELEMETRY",
                             color = theme.inkMuted,
                             fontSize = 10.sp,
                             fontFamily = FontFamily.Monospace,
                             letterSpacing = 0.8.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
 
-                IconButton(onClick = onEditThresholds) {
-                    Icon(
-                        imageVector = Icons.Default.Tune,
-                        contentDescription = "Edit alarm thresholds",
-                        tint = theme.accent,
-                    )
+                IconButton(onClick = onOpenSettings) {
+                    Box {
+                        Icon(
+                            imageVector = Icons.Default.Settings,
+                            contentDescription = if (hasHealthWarning) {
+                                "Glucose monitor settings (system reliability action needed)"
+                            } else {
+                                "Glucose monitor settings"
+                            },
+                            tint = theme.accent,
+                        )
+                        if (hasHealthWarning) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(warningColor),
+                            )
+                        }
+                    }
                 }
             }
             HorizontalDivider(color = theme.hairline)
@@ -943,7 +1022,7 @@ private fun StopFollowerConfirmationDialog(
 }
 
 @Composable
-private fun DexcomAccountCard(
+internal fun DexcomAccountCard(
     hasCredentials: Boolean,
     configuredUsername: String?,
     isAuthenticationFailed: Boolean,
@@ -1239,7 +1318,7 @@ private fun DexcomCredentialsDialog(
 }
 
 @Composable
-private fun ThresholdSummaryCard(
+internal fun ThresholdSummaryCard(
     rule: AlarmRule,
     onToggleAlarmsEnabled: (Boolean) -> Unit,
     onEditClick: () -> Unit,

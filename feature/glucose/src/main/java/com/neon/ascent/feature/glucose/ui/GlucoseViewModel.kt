@@ -12,6 +12,7 @@ import com.neon.ascent.core.domain.alarm.AlarmReason
 import com.neon.ascent.core.domain.alarm.AlarmRule
 import com.neon.ascent.core.domain.alarm.AlarmState
 import com.neon.ascent.core.domain.glucose.GlucoseAlarmPreferences
+import com.neon.ascent.core.domain.glucose.GlucoseAlarmSounds
 import com.neon.ascent.core.domain.glucose.GlucoseDataSource
 import com.neon.ascent.core.domain.glucose.GlucoseFollowerController
 import com.neon.ascent.core.domain.glucose.GlucoseReading
@@ -19,6 +20,7 @@ import com.neon.ascent.core.domain.glucose.GlucoseRefreshFailureReason
 import com.neon.ascent.core.domain.glucose.GlucoseRefreshResult
 import com.neon.ascent.core.domain.glucose.GlucoseRepository
 import com.neon.ascent.core.domain.glucose.GlucoseSubject
+import com.neon.ascent.core.domain.glucose.GlucoseSystemHealth
 import com.neon.ascent.core.domain.glucose.NightscoutFallbackFailureReason
 import com.neon.ascent.core.domain.glucose.NightscoutFallbackPreferences
 import com.neon.ascent.core.domain.glucose.NightscoutFallbackSettings
@@ -111,20 +113,33 @@ class GlucoseViewModel internal constructor(
         val knownSubjects: List<GlucoseSubject>,
     )
 
+    private data class SettingsUiAuxiliary(
+        val snoozeMinutes: Int,
+        val alarmSounds: GlucoseAlarmSounds,
+        val pollingIntervalSeconds: Int,
+        val systemHealth: GlucoseSystemHealth,
+    )
+
     private data class AuxiliaryState(
         val sync: SyncState,
         val lastSuccessfulPoll: Long?,
         val activeSource: GlucoseDataSource?,
         val nightscout: NightscoutUiAuxiliary,
         val subject: SubjectUiAuxiliary,
+        val settings: SettingsUiAuxiliary,
     )
 
     private val alarmStateMutex = Mutex()
     private var currentAlarmState: AlarmState = AlarmState.Idle
     private val syncState = MutableStateFlow(SyncState())
+    private val systemHealthState = MutableStateFlow(GlucoseSystemHealth())
     private val nightscoutConnectionState =
         MutableStateFlow<NightscoutConnectionState>(NightscoutConnectionState.Idle)
     private var nightscoutTestJob: Job? = null
+
+    init {
+        refreshSystemHealth()
+    }
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private val readingsFlow: Flow<Pair<GlucoseReading?, List<GlucoseReading>>> =
@@ -156,19 +171,39 @@ class GlucoseViewModel internal constructor(
         )
     }
 
+    private val settingsAuxiliaryFlow: Flow<SettingsUiAuxiliary> = combine(
+        alarmPreferences.snoozeMinutes,
+        alarmPreferences.alarmSounds,
+        alarmPreferences.pollingIntervalSeconds,
+        systemHealthState,
+    ) { snoozeMinutes, alarmSounds, pollingIntervalSeconds, systemHealth ->
+        SettingsUiAuxiliary(
+            snoozeMinutes = snoozeMinutes,
+            alarmSounds = alarmSounds,
+            pollingIntervalSeconds = pollingIntervalSeconds,
+            systemHealth = systemHealth,
+        )
+    }
+
+    private val subjectAndSettingsFlow: Flow<Pair<SubjectUiAuxiliary, SettingsUiAuxiliary>> =
+        combine(subjectAuxiliaryFlow, settingsAuxiliaryFlow) { subjectAux, settingsAux ->
+            subjectAux to settingsAux
+        }
+
     private val auxiliaryFlow: Flow<AuxiliaryState> = combine(
         syncState,
         glucoseRepository.lastSuccessfulPoll,
         glucoseRepository.activeSource,
         nightscoutAuxiliaryFlow,
-        subjectAuxiliaryFlow,
-    ) { sync, lastPoll, activeSource, nsAux, subjectAux ->
+        subjectAndSettingsFlow,
+    ) { sync, lastPoll, activeSource, nsAux, (subjectAux, settingsAux) ->
         AuxiliaryState(
             sync = sync,
             lastSuccessfulPoll = lastPoll,
             activeSource = activeSource,
             nightscout = nsAux,
             subject = subjectAux,
+            settings = settingsAux,
         )
     }
 
@@ -241,6 +276,10 @@ class GlucoseViewModel internal constructor(
             alarmDecision = decision,
             isFollowing = isFollowing,
             rule = rule,
+            snoozeMinutes = aux.settings.snoozeMinutes,
+            alarmSounds = aux.settings.alarmSounds,
+            pollingIntervalSeconds = aux.settings.pollingIntervalSeconds,
+            systemHealth = aux.settings.systemHealth,
             isLoading = false,
             isRefreshing = aux.sync.isRefreshing,
             error = effectiveError,
@@ -676,6 +715,92 @@ class GlucoseViewModel internal constructor(
         viewModelScope.launch {
             alarmPreferences.setAlarmRule(sanitizeRule(rule))
         }
+    }
+
+    /** Switches active glucose monitoring to the primary app user ("You"). */
+    fun selectSelfSubject() {
+        viewModelScope.launch {
+            glucoseRepository.setActiveSubject(GlucoseSubject.self())
+        }
+    }
+
+    /**
+     * Switches active glucose monitoring to an [com.neon.ascent.core.domain.glucose.GlucoseSubjectType.OTHER]
+     * person with [displayName]. Passing [existingSubjectId] renames an existing tracked person
+     * while preserving all of their historical readings.
+     */
+    fun saveOtherSubject(displayName: String, existingSubjectId: String? = null) {
+        val cleanName = displayName.trim()
+        if (cleanName.isBlank()) return
+        viewModelScope.launch {
+            val subject = GlucoseSubject.other(displayName = cleanName, id = existingSubjectId)
+            glucoseRepository.setActiveSubject(subject)
+        }
+    }
+
+    /** Switches active glucose monitoring to a previously recorded [GlucoseSubject]. */
+    fun selectSubject(subject: GlucoseSubject) {
+        viewModelScope.launch {
+            glucoseRepository.setActiveSubject(subject)
+        }
+    }
+
+    /** Persists the default alarm snooze duration in minutes. */
+    fun updateSnoozeMinutes(minutes: Int) {
+        viewModelScope.launch {
+            alarmPreferences.setSnoozeMinutes(minutes.coerceAtLeast(1))
+        }
+    }
+
+    /** Persists the background polling cadence in seconds and re-arms the scheduler if active. */
+    fun updatePollingIntervalSeconds(seconds: Int) {
+        val clamped = seconds.coerceAtLeast(GlucoseAlarmPreferences.MIN_POLLING_INTERVAL_SECONDS)
+        viewModelScope.launch {
+            alarmPreferences.setPollingIntervalSeconds(clamped)
+            followerController.updatePollingIntervalSeconds(clamped)
+        }
+    }
+
+    /** Persists the custom sound URI for Urgent Low alerts (`null` = system default) and updates its channel. */
+    fun updateUrgentLowSoundUri(uri: String?) {
+        val clean = uri?.trim()?.takeIf { it.isNotBlank() }
+        viewModelScope.launch {
+            alarmPreferences.setUrgentLowSoundUri(clean)
+            followerController.updateUrgentLowSoundUri(clean)
+            systemHealthState.value = followerController.inspectSystemHealth()
+        }
+    }
+
+    /** Persists the custom sound URI for High / Low / No-Data alerts (`null` = system default) and updates its channel. */
+    fun updateStandardAlarmSoundUri(uri: String?) {
+        val clean = uri?.trim()?.takeIf { it.isNotBlank() }
+        viewModelScope.launch {
+            alarmPreferences.setStandardAlarmSoundUri(clean)
+            followerController.updateStandardAlarmSoundUri(clean)
+            systemHealthState.value = followerController.inspectSystemHealth()
+        }
+    }
+
+    /** Re-checks OS battery optimization, exact alarm permission, and notification channel health. */
+    fun refreshSystemHealth() {
+        viewModelScope.launch {
+            systemHealthState.value = followerController.inspectSystemHealth()
+        }
+    }
+
+    /** Launches the Android prompt to exempt Neon Ascent from battery optimizations / Doze. */
+    fun requestBatteryOptimizationExemption() {
+        followerController.requestBatteryOptimizationExemption()
+    }
+
+    /** Opens Android's Alarms & Reminders permission screen for `SCHEDULE_EXACT_ALARM`. */
+    fun openExactAlarmSettings() {
+        followerController.openExactAlarmSettings()
+    }
+
+    /** Opens Android's system notification channel settings for the Urgent Low or Standard alarm channel. */
+    fun openAlarmChannelSettings(isUrgentLow: Boolean) {
+        followerController.openAlarmChannelSettings(isUrgentLow)
     }
 
     private fun mapRefreshFailure(failure: GlucoseRefreshResult.RequestFailed): GlucoseError {
