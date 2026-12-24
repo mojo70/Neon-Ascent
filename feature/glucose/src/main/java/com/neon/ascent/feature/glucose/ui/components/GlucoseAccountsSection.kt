@@ -90,8 +90,12 @@ internal fun GlucoseAccountsCard(
     onDeleteClick: (GlucoseAccountItemUi) -> Unit,
     onToggleEnabled: (accountId: String, enabled: Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    showDebugDiagnostics: Boolean = false,
+    nowMillis: Long = System.currentTimeMillis(),
 ) {
     val theme = LocalNeonTheme.current
+    val mutedInk = glucoseMutedInk(theme)
+    val accentTextColor = glucoseSelectedChipTextColor(theme)
     val canAddMore = accounts.size < GlucoseAccount.MAX_ACCOUNTS
 
     Surface(
@@ -118,12 +122,12 @@ internal fun GlucoseAccountsCard(
                     Icon(
                         imageVector = Icons.Default.People,
                         contentDescription = null,
-                        tint = theme.accent,
+                        tint = accentTextColor,
                         modifier = Modifier.size(16.dp),
                     )
                     Text(
                         text = "SHARE // ACCOUNTS",
-                        color = theme.inkMuted,
+                        color = mutedInk,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace,
@@ -136,7 +140,7 @@ internal fun GlucoseAccountsCard(
                     ) {
                         Text(
                             text = "${accounts.size}/${GlucoseAccount.MAX_ACCOUNTS}",
-                            color = theme.inkMuted,
+                            color = mutedInk,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace,
@@ -154,8 +158,8 @@ internal fun GlucoseAccountsCard(
                         if (canAddMore) theme.accent.copy(alpha = 0.7f) else theme.hairline,
                     ),
                     colors = ButtonDefaults.outlinedButtonColors(
-                        contentColor = theme.accent,
-                        disabledContentColor = theme.inkMuted,
+                        contentColor = accentTextColor,
+                        disabledContentColor = mutedInk,
                     ),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                     modifier = Modifier.height(34.dp),
@@ -198,7 +202,7 @@ internal fun GlucoseAccountsCard(
                         )
                         Text(
                             text = "Add your own (SELF) or one or more followed (OTHER) Dexcom Share accounts with independent thresholds and optional Nightscout fallback.",
-                            color = theme.inkMuted,
+                            color = mutedInk,
                             fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace,
                         )
@@ -239,6 +243,8 @@ internal fun GlucoseAccountsCard(
                             onToggleEnabled = { enabled ->
                                 onToggleEnabled(item.account.id, enabled)
                             },
+                            showDebugDiagnostics = showDebugDiagnostics,
+                            nowMillis = nowMillis,
                         )
                     }
                 }
@@ -246,7 +252,7 @@ internal fun GlucoseAccountsCard(
 
             Text(
                 text = "At most one SELF account. Readings, alarms, and Nightscout fallback stay strictly isolated per account.",
-                color = theme.inkMuted,
+                color = mutedInk,
                 fontSize = 11.sp,
                 fontFamily = FontFamily.Monospace,
             )
@@ -260,8 +266,12 @@ private fun GlucoseAccountRow(
     onEdit: () -> Unit,
     onDelete: () -> Unit,
     onToggleEnabled: (Boolean) -> Unit,
+    showDebugDiagnostics: Boolean = false,
+    nowMillis: Long = System.currentTimeMillis(),
 ) {
     val theme = LocalNeonTheme.current
+    val mutedInk = glucoseMutedInk(theme)
+    val accentTextColor = glucoseSelectedChipTextColor(theme)
     val account = item.account
     val okColor = glucoseZoneColor(GlucoseZone.IN_RANGE, theme)
     val warnColor = glucoseZoneColor(GlucoseZone.NEAR_THRESHOLD, theme)
@@ -339,6 +349,7 @@ private fun GlucoseAccountRow(
                         fontFamily = FontFamily.Monospace,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
                     Surface(
                         color = if (account.isSelf) {
@@ -354,11 +365,12 @@ private fun GlucoseAccountRow(
                     ) {
                         Text(
                             text = if (account.isSelf) "SELF · PRIMARY" else "OTHER",
-                            color = if (account.isSelf) theme.accent else theme.inkMuted,
+                            color = if (account.isSelf) accentTextColor else mutedInk,
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace,
                             letterSpacing = 0.6.sp,
+                            maxLines = 1,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                         )
                     }
@@ -373,7 +385,7 @@ private fun GlucoseAccountRow(
                     colors = SwitchDefaults.colors(
                         checkedThumbColor = theme.surface,
                         checkedTrackColor = theme.accent,
-                        uncheckedThumbColor = theme.inkMuted,
+                        uncheckedThumbColor = mutedInk,
                         uncheckedTrackColor = theme.surface,
                         uncheckedBorderColor = theme.hairline,
                     ),
@@ -383,7 +395,7 @@ private fun GlucoseAccountRow(
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(
                     text = if (account.enabled) shareStatusText else "$shareStatusText · Polling paused",
-                    color = if (account.enabled) shareStatusColor else theme.inkMuted,
+                    color = if (account.enabled) shareStatusColor else mutedInk,
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
                     maxLines = 1,
@@ -391,7 +403,7 @@ private fun GlucoseAccountRow(
                 )
                 Text(
                     text = thresholdsText,
-                    color = theme.inkMuted,
+                    color = mutedInk,
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
                     maxLines = 1,
@@ -399,12 +411,27 @@ private fun GlucoseAccountRow(
                 )
                 Text(
                     text = nightscoutText,
-                    color = theme.inkMuted,
+                    color = mutedInk,
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (showDebugDiagnostics) {
+                    val pollText = formatDebugPollTimestamp(
+                        epochMillis = item.lastSuccessfulPollMillis,
+                        nowMillis = nowMillis,
+                    )
+                    val sourceLabel = item.activeSource?.name ?: "—"
+                    Text(
+                        text = "Last poll: $pollText · Src: $sourceLabel",
+                        color = accentTextColor,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
 
             HorizontalDivider(color = theme.hairline)
@@ -417,6 +444,9 @@ private fun GlucoseAccountRow(
                 TextButton(
                     onClick = onDelete,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.semantics(mergeDescendants = true) {
+                        contentDescription = "Remove ${account.resolvedDisplayName} Share account"
+                    },
                 ) {
                     Icon(
                         imageVector = Icons.Default.DeleteOutline,
@@ -443,12 +473,16 @@ private fun GlucoseAccountRow(
                     border = BorderStroke(1.dp, theme.hairline),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = theme.ink),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                    modifier = Modifier.height(32.dp),
+                    modifier = Modifier
+                        .height(32.dp)
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = "Edit ${account.resolvedDisplayName} Share account"
+                        },
                 ) {
                     Icon(
                         imageVector = Icons.Default.Edit,
                         contentDescription = null,
-                        tint = theme.accent,
+                        tint = accentTextColor,
                         modifier = Modifier.size(13.dp),
                     )
                     Spacer(modifier = Modifier.width(4.dp))
@@ -547,13 +581,14 @@ internal fun GlucoseAccountEditorDialog(
 
     var localError by remember(editingAccount?.id) { mutableStateOf<String?>(null) }
 
+    val mutedInk = glucoseMutedInk(theme)
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedTextColor = theme.ink,
         unfocusedTextColor = theme.ink,
         focusedBorderColor = theme.accent,
         unfocusedBorderColor = theme.hairline,
-        focusedLabelColor = theme.accent,
-        unfocusedLabelColor = theme.inkMuted,
+        focusedLabelColor = glucoseSelectedChipTextColor(theme),
+        unfocusedLabelColor = mutedInk,
         cursorColor = theme.accent,
     )
 
@@ -1208,7 +1243,7 @@ private fun EditorSectionLabel(text: String) {
     val theme = LocalNeonTheme.current
     Text(
         text = text,
-        color = theme.inkMuted,
+        color = glucoseMutedInk(theme),
         fontSize = 10.sp,
         fontWeight = FontWeight.Bold,
         fontFamily = FontFamily.Monospace,
@@ -1225,6 +1260,8 @@ private fun AccountChoiceChip(
     modifier: Modifier = Modifier,
 ) {
     val theme = LocalNeonTheme.current
+    val mutedInk = glucoseMutedInk(theme)
+    val selectedTextColor = glucoseSelectedChipTextColor(theme)
     Surface(
         onClick = onClick,
         enabled = enabled,
@@ -1251,15 +1288,49 @@ private fun AccountChoiceChip(
             Text(
                 text = label,
                 color = when {
-                    !enabled -> theme.inkMuted.copy(alpha = 0.45f)
-                    selected -> theme.accent
-                    else -> theme.inkMuted
+                    !enabled -> mutedInk.copy(alpha = 0.55f)
+                    selected -> selectedTextColor
+                    else -> mutedInk
                 },
                 fontSize = 11.sp,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                 fontFamily = FontFamily.Monospace,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Preview(name = "Share Accounts — Cyber Dark")
+@Composable
+private fun GlucoseAccountsCyberPreview() {
+    val sampleAccounts = listOf(
+        GlucoseAccountItemUi(
+            account = GlucoseAccount.self(
+                thresholds = AlarmRule(highThreshold = 180, lowThreshold = 70, urgentLowThreshold = 55),
+                nightscout = NightscoutFallbackSettings(enabled = true, baseUrl = "https://self.ns.example.com"),
+            ),
+            hasShareCredentials = true,
+            hasNightscoutSecret = true,
+        ),
+        GlucoseAccountItemUi(
+            account = GlucoseAccount.other(
+                displayName = "Maya",
+                id = "acct_maya",
+                thresholds = AlarmRule(highThreshold = 210, lowThreshold = 80, urgentLowThreshold = 60),
+            ),
+            hasShareCredentials = true,
+        ),
+    )
+    CompositionLocalProvider(LocalNeonTheme provides NeonThemeData.cyber()) {
+        Box(modifier = Modifier.background(NeonThemeData.cyber().canvas).padding(16.dp)) {
+            GlucoseAccountsCard(
+                accounts = sampleAccounts,
+                onAddClick = {},
+                onEditClick = {},
+                onDeleteClick = {},
+                onToggleEnabled = { _, _ -> },
             )
         }
     }

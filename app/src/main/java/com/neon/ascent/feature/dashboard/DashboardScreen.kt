@@ -228,6 +228,8 @@ fun HudBracket(modifier: Modifier = Modifier, color: Color, rotate: Float = 0f) 
     }
 }
 
+internal val CyberBriefNoDataInk = Color(0xFF8AA1AE)
+
 internal fun glucoseClauseColor(
     trigger: GlucoseClauseTrigger,
     theme: NeonThemeData,
@@ -254,7 +256,7 @@ internal fun glucoseClauseColor(
         GlucoseClauseTrigger.HIGH -> NeonRed
         GlucoseClauseTrigger.RAPID_FALL,
         GlucoseClauseTrigger.RAPID_RISE -> NeonYellow
-        GlucoseClauseTrigger.NO_DATA -> theme.inkMuted
+        GlucoseClauseTrigger.NO_DATA -> CyberBriefNoDataInk
     }
 }
 

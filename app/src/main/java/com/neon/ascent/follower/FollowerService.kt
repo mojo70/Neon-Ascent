@@ -92,6 +92,8 @@ class FollowerService : Service() {
     private var latestSubject: GlucoseSubject = GlucoseSubject.self()
     private var latestAlarmSounds: GlucoseAlarmSounds = GlucoseAlarmSounds()
     private var latestMultiAccountInputs: List<AccountEvaluationInput> = emptyList()
+    private var lastStatusNotificationSpec: StatusNotificationSpec? = null
+    private var snoozesRestoredFromStore: Boolean = false
     private val persistedSnoozeSubjectIds = mutableSetOf<String>()
 
     private val notificationManager: NotificationManager
@@ -112,16 +114,14 @@ class FollowerService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // Re-assert foreground state in place using STATUS_NOTIFICATION_ID so startForegroundService
-        // wakes are always satisfied within the platform window without creating duplicate notifications.
-        promoteToForeground(
-            buildStatusNotification(
-                coordinator.buildStatusSpec(
-                    reading = latestReading,
-                    lastSuccessfulPollMillis = currentLastSuccessfulPollMillis(),
-                    subjectLabel = notificationSubjectLabel(latestSubject),
-                ),
-            ),
+        // wakes are always satisfied within the platform window without creating duplicate notifications
+        // or flickering multi-account status back to legacy idle text.
+        val statusSpec = lastStatusNotificationSpec ?: coordinator.buildStatusSpec(
+            reading = latestReading,
+            lastSuccessfulPollMillis = currentLastSuccessfulPollMillis(),
+            subjectLabel = notificationSubjectLabel(latestSubject),
         )
+        promoteToForeground(buildStatusNotification(statusSpec))
 
         when (intent?.action) {
             ACTION_STOP -> {
@@ -134,11 +134,13 @@ class FollowerService : Service() {
                 val snoozeOverrideMinutes = intent.getIntExtra(EXTRA_SNOOZE_MINUTES, -1)
                 val isTestAlarm = intent.getBooleanExtra(EXTRA_IS_TEST_ALARM, false)
                 val accountIdExtra = intent.getStringExtra(EXTRA_ACCOUNT_ID)
+                val notificationIdExtra = intent.getIntExtra(EXTRA_NOTIFICATION_ID, -1)
                 handleSnooze(
                     accountIdExtra = accountIdExtra,
                     reasonExtra = reasonExtra,
                     snoozeOverrideMinutes = snoozeOverrideMinutes,
                     isTestAlarm = isTestAlarm,
+                    notificationIdExtra = notificationIdExtra,
                 )
             }
 
@@ -188,6 +190,14 @@ class FollowerService : Service() {
         if (exactAlarmScheduler.isScheduled()) {
             exactAlarmScheduler.ensureScheduled()
         }
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Log.w(TAG, "Foreground service timeout signaled (type=$fgsType); re-arming alarm and stopping cleanly")
+        if (exactAlarmScheduler.isScheduled()) {
+            exactAlarmScheduler.ensureScheduled()
+        }
+        stopSelf(startId)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -269,6 +279,7 @@ class FollowerService : Service() {
                     }
                 }
                 .collect { observed ->
+                    val persistedSnoozes = readPersistedSnoozesIfNeeded()
                     evaluationMutex.withLock {
                         when (observed) {
                             is ObservedServiceState.Legacy -> {
@@ -276,6 +287,7 @@ class FollowerService : Service() {
                                 latestReading = observed.reading
                                 latestSubject = observed.subject
                                 latestAlarmSounds = observed.sounds
+                                hydrateLegacySnoozeLocked(observed.subject.id, persistedSnoozes)
                                 glucoseNotificationChannels.ensureAlarmChannels(observed.sounds)
                                 evaluateAndActLocked(
                                     reading = observed.reading,
@@ -293,6 +305,10 @@ class FollowerService : Service() {
                                 latestReading = primaryInput?.reading
                                 latestSubject = primaryInput?.account?.toGlucoseSubject()
                                     ?: GlucoseSubject.self()
+                                hydrateMultiAccountSnoozesLocked(
+                                    accounts = observed.inputs.map { it.account },
+                                    persistedSnoozes = persistedSnoozes,
+                                )
                                 glucoseNotificationChannels.ensureAlarmChannels(observed.sounds)
                                 evaluateMultiAccountAndActLocked(
                                     inputs = observed.inputs,
@@ -444,6 +460,7 @@ class FollowerService : Service() {
                 )
             }
 
+            val persistedSnoozes = readPersistedSnoozesIfNeeded()
             evaluationMutex.withLock {
                 isMultiAccountMode = true
                 latestMultiAccountInputs = inputs
@@ -451,6 +468,10 @@ class FollowerService : Service() {
                 val primaryInput = selectPrimaryInput(inputs)
                 latestReading = primaryInput?.reading
                 latestSubject = primaryInput?.account?.toGlucoseSubject() ?: GlucoseSubject.self()
+                hydrateMultiAccountSnoozesLocked(
+                    accounts = inputs.map { it.account },
+                    persistedSnoozes = persistedSnoozes,
+                )
                 glucoseNotificationChannels.ensureAlarmChannels(sounds)
                 evaluateMultiAccountAndActLocked(
                     inputs = inputs,
@@ -499,6 +520,7 @@ class FollowerService : Service() {
         }
 
         try {
+            val persistedSnoozes = readPersistedSnoozesIfNeeded()
             evaluationMutex.withLock {
                 // Re-read the latest persisted rule/reading so NO_DATA timeouts and snooze expiries
                 // fire promptly even if refresh() produced no new reading or failed.
@@ -510,6 +532,7 @@ class FollowerService : Service() {
                 latestReading = reading
                 latestSubject = subject
                 latestAlarmSounds = sounds
+                hydrateLegacySnoozeLocked(subject.id, persistedSnoozes)
                 glucoseNotificationChannels.ensureAlarmChannels(sounds)
                 evaluateAndActLocked(
                     reading = reading,
@@ -531,6 +554,7 @@ class FollowerService : Service() {
         reasonExtra: String?,
         snoozeOverrideMinutes: Int,
         isTestAlarm: Boolean,
+        notificationIdExtra: Int = -1,
     ) {
         serviceScope.launch {
             val snoozeMinutes = if (snoozeOverrideMinutes > 0) {
@@ -546,64 +570,111 @@ class FollowerService : Service() {
             val isFollowerActive = observeJob?.isActive == true ||
                 followerPreferencesDataStore.glucoseFollowerEnabled.first()
 
+            val targetAccount = accountIdExtra?.trim()?.takeIf { it.isNotBlank() }?.let { acctId ->
+                runCatching { glucoseAccountRepository.getAccount(acctId) }.getOrNull()
+            }
+
             var snoozeToPersist: Pair<String, AlarmState.Snoozed>? = null
             evaluationMutex.withLock {
-                if (isMultiAccountMode) {
-                    val plan = multiAccountCoordinator.snooze(
-                        accountId = accountIdExtra,
-                        reasonOverride = parsedReason,
-                        snoozeMinutes = snoozeMinutes,
-                        now = System.currentTimeMillis(),
-                        isTestAlarm = isTestAlarm,
-                        inputs = latestMultiAccountInputs,
-                    )
-                    plan.cancelledNotificationIds.forEach { id ->
-                        notificationManager.cancel(id)
+                if (isTestAlarm) {
+                    val cancelId = if (notificationIdExtra > 0 && notificationIdExtra != STATUS_NOTIFICATION_ID) {
+                        notificationIdExtra
+                    } else {
+                        TEST_ALARM_NOTIFICATION_ID
                     }
-                    plan.alarmActions.forEach { item ->
-                        if (item.action is AlarmNotificationAction.Cancel) {
-                            notificationManager.cancel(item.notificationId)
+                    notificationManager.cancel(cancelId)
+                } else if (isMultiAccountMode || targetAccount != null) {
+                    val now = System.currentTimeMillis()
+                    if (isMultiAccountMode && latestMultiAccountInputs.isNotEmpty()) {
+                        val plan = multiAccountCoordinator.snooze(
+                            accountId = accountIdExtra,
+                            reasonOverride = parsedReason,
+                            snoozeMinutes = snoozeMinutes,
+                            now = now,
+                            isTestAlarm = false,
+                            inputs = latestMultiAccountInputs,
+                        )
+                        plan.cancelledNotificationIds.forEach { id ->
+                            notificationManager.cancel(id)
                         }
-                        if (!isTestAlarm) {
+                        plan.alarmActions.forEach { item ->
+                            if (item.action is AlarmNotificationAction.Cancel) {
+                                notificationManager.cancel(item.notificationId)
+                            }
                             val snoozedState =
                                 multiAccountCoordinator.alarmStateFor(item.accountId) as? AlarmState.Snoozed
                             val subjectId = latestMultiAccountInputs
                                 .firstOrNull { it.account.id == item.accountId }
                                 ?.account
                                 ?.subjectId
+                                ?: targetAccount?.takeIf { it.id == item.accountId }?.subjectId
                             if (snoozedState != null && subjectId != null) {
                                 snoozeToPersist = subjectId to snoozedState
                                 persistedSnoozeSubjectIds.add(subjectId)
                             }
                         }
-                    }
-                    if (isFollowerActive) {
-                        postNotificationSafely(
-                            id = plan.statusUpdate.notificationId,
-                            notification = buildStatusNotification(plan.statusUpdate),
-                        )
+                        if (notificationIdExtra > 0 && notificationIdExtra != STATUS_NOTIFICATION_ID) {
+                            notificationManager.cancel(notificationIdExtra)
+                        }
+                        if (isFollowerActive) {
+                            lastStatusNotificationSpec = plan.statusUpdate
+                            postNotificationSafely(
+                                id = plan.statusUpdate.notificationId,
+                                notification = buildStatusNotification(plan.statusUpdate),
+                            )
+                        }
+                    } else if (targetAccount != null) {
+                        // Service restarted right before user tapped Snooze on an account notification:
+                        // cancel the exact notification ID and persist snooze strictly for that subject.
+                        val cancelId = if (notificationIdExtra > 0 && notificationIdExtra != STATUS_NOTIFICATION_ID) {
+                            notificationIdExtra
+                        } else if (targetAccount.isSelf) {
+                            ALARM_NOTIFICATION_ID
+                        } else {
+                            multiAccountCoordinator.notificationIdFor(targetAccount.id) ?: ALARM_NOTIFICATION_ID
+                        }
+                        notificationManager.cancel(cancelId)
+
+                        if (parsedReason != null) {
+                            val clampedMinutes = snoozeMinutes.coerceAtLeast(1)
+                            val snoozedState = AlarmState.Snoozed(
+                                until = now + clampedMinutes * 60_000L,
+                                previousReason = parsedReason,
+                            )
+                            multiAccountCoordinator.restoreSnoozedStates(
+                                accounts = listOf(targetAccount),
+                                snoozedBySubjectId = mapOf(targetAccount.subjectId to snoozedState),
+                                now = now,
+                            )
+                            snoozeToPersist = targetAccount.subjectId to snoozedState
+                            persistedSnoozeSubjectIds.add(targetAccount.subjectId)
+                        }
                     }
                 } else {
                     val plan = coordinator.snooze(
                         reasonOverride = parsedReason,
                         snoozeMinutes = snoozeMinutes,
                         now = System.currentTimeMillis(),
-                        isTestAlarm = isTestAlarm,
+                        isTestAlarm = false,
                         reading = latestReading,
                         lastSuccessfulPollMillis = currentLastSuccessfulPollMillis(),
                         subjectLabel = notificationSubjectLabel(latestSubject),
                     )
-                    if (!isTestAlarm) {
-                        (coordinator.currentState as? AlarmState.Snoozed)?.let { snoozedState ->
-                            snoozeToPersist = latestSubject.id to snoozedState
-                            persistedSnoozeSubjectIds.add(latestSubject.id)
-                        }
+                    (coordinator.currentState as? AlarmState.Snoozed)?.let { snoozedState ->
+                        snoozeToPersist = latestSubject.id to snoozedState
+                        persistedSnoozeSubjectIds.add(latestSubject.id)
                     }
 
                     // Always cancel ONLY the alarm notification; never cancel STATUS_NOTIFICATION_ID here.
-                    notificationManager.cancel(ALARM_NOTIFICATION_ID)
+                    val cancelId = if (notificationIdExtra > 0 && notificationIdExtra != STATUS_NOTIFICATION_ID) {
+                        notificationIdExtra
+                    } else {
+                        ALARM_NOTIFICATION_ID
+                    }
+                    notificationManager.cancel(cancelId)
 
                     if (isFollowerActive) {
+                        lastStatusNotificationSpec = plan.statusUpdate
                         postNotificationSafely(
                             id = plan.statusUpdate.notificationId,
                             notification = buildStatusNotification(plan.statusUpdate),
@@ -671,7 +742,10 @@ class FollowerService : Service() {
             notificationManager.cancel(id)
         }
         notificationManager.cancel(ALARM_NOTIFICATION_ID)
+        notificationManager.cancel(TEST_ALARM_NOTIFICATION_ID)
         multiAccountCoordinator.reset()
+        lastStatusNotificationSpec = null
+        snoozesRestoredFromStore = false
 
         serviceScope.launch {
             try {
@@ -771,8 +845,53 @@ class FollowerService : Service() {
     private fun notificationSubjectLabel(subject: GlucoseSubject): String? =
         if (subject.type == GlucoseSubjectType.OTHER) subject.resolvedDisplayName else null
 
+    private suspend fun readPersistedSnoozesIfNeeded(): Map<String, AlarmState.Snoozed> {
+        if (snoozesRestoredFromStore) return emptyMap()
+        return try {
+            followerPreferencesDataStore.observeSnoozedAlarms().first()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Log.w(TAG, "Unable to read persisted snoozes (${e.javaClass.simpleName})")
+            emptyMap()
+        }
+    }
+
+    private fun hydrateLegacySnoozeLocked(
+        subjectId: String,
+        persistedSnoozes: Map<String, AlarmState.Snoozed>,
+    ) {
+        if (snoozesRestoredFromStore) return
+        snoozesRestoredFromStore = true
+        val now = System.currentTimeMillis()
+        persistedSnoozes[subjectId]?.takeIf { it.until > now }?.let { snoozed ->
+            coordinator.restoreSnoozedState(snoozed = snoozed, now = now)
+            persistedSnoozeSubjectIds.add(subjectId)
+        }
+    }
+
+    private fun hydrateMultiAccountSnoozesLocked(
+        accounts: List<GlucoseAccount>,
+        persistedSnoozes: Map<String, AlarmState.Snoozed>,
+    ) {
+        if (snoozesRestoredFromStore) return
+        snoozesRestoredFromStore = true
+        val now = System.currentTimeMillis()
+        multiAccountCoordinator.restoreSnoozedStates(
+            accounts = accounts,
+            snoozedBySubjectId = persistedSnoozes,
+            now = now,
+        )
+        accounts.forEach { account ->
+            if (persistedSnoozes[account.subjectId]?.until?.let { it > now } == true) {
+                persistedSnoozeSubjectIds.add(account.subjectId)
+            }
+        }
+    }
+
     private fun applyNotificationPlan(plan: FollowerNotificationPlan) {
         // Always update the ongoing status notification in place using STATUS_NOTIFICATION_ID.
+        lastStatusNotificationSpec = plan.statusUpdate
         postNotificationSafely(
             id = plan.statusUpdate.notificationId,
             notification = buildStatusNotification(plan.statusUpdate),
@@ -785,6 +904,7 @@ class FollowerService : Service() {
     }
 
     private fun applyMultiAccountNotificationPlan(plan: MultiAccountNotificationPlan) {
+        lastStatusNotificationSpec = plan.statusUpdate
         postNotificationSafely(
             id = plan.statusUpdate.notificationId,
             notification = buildStatusNotification(plan.statusUpdate),
@@ -835,11 +955,16 @@ class FollowerService : Service() {
     }
 
     private fun promoteToForeground(notification: Notification) {
+        val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        } else {
+            0
+        }
         ServiceCompat.startForeground(
             this,
             STATUS_NOTIFICATION_ID,
             notification,
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+            fgsType,
         )
     }
 
@@ -959,6 +1084,7 @@ class FollowerService : Service() {
             action = ACTION_SNOOZE
             putExtra(EXTRA_ALARM_REASON, reason.name)
             putExtra(EXTRA_IS_TEST_ALARM, isTestAlarm)
+            putExtra(EXTRA_NOTIFICATION_ID, notificationId)
             if (!accountId.isNullOrBlank()) {
                 putExtra(EXTRA_ACCOUNT_ID, accountId)
             }
@@ -1004,6 +1130,7 @@ class FollowerService : Service() {
 
         const val STATUS_NOTIFICATION_ID = 42_001
         const val ALARM_NOTIFICATION_ID = 42_002
+        const val TEST_ALARM_NOTIFICATION_ID = 42_003
         const val OTHER_ALARM_NOTIFICATION_ID_BASE = 42_010
 
         private const val REQUEST_CODE_OPEN_APP = 42_100
@@ -1021,6 +1148,7 @@ class FollowerService : Service() {
         const val EXTRA_IS_TEST_ALARM = "extra_is_test_alarm"
         const val EXTRA_FROM_URGENT_ALARM = "extra_from_urgent_alarm"
         const val EXTRA_ACCOUNT_ID = "extra_account_id"
+        const val EXTRA_NOTIFICATION_ID = "extra_notification_id"
 
         /** Starts [FollowerService] as a foreground service. */
         fun start(context: Context) {

@@ -158,8 +158,13 @@
             android:name=".follower.FollowerService"
             android:enabled="true"
             android:exported="false"
-            android:foregroundServiceType="dataSync"
-            android:stopWithTask="false" />
+            android:foregroundServiceType="specialUse"
+            android:stopWithTask="false"
+            tools:ignore="ForegroundServiceSpecialUseType">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Continuous overnight blood glucose monitoring and urgent hypoglycemia/hyperglycemia alerting for Dexcom Share and Nightscout follower accounts." />
+        </service>
 
         <service
             android:name="com.neon.ascent.feature.health.data.services.LiveBiometricService"

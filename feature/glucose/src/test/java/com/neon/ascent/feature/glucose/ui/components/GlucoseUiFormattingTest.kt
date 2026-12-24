@@ -1,10 +1,17 @@
 package com.neon.ascent.feature.glucose.ui.components
 
+import com.neon.ascent.core.domain.alarm.AlarmDecision
+import com.neon.ascent.core.domain.alarm.AlarmReason
 import com.neon.ascent.core.domain.alarm.AlarmRule
+import com.neon.ascent.core.domain.alarm.AlarmState
+import com.neon.ascent.core.domain.alarm.NotificationPriority
 import com.neon.ascent.core.domain.glucose.GlucoseReading
+import com.neon.ascent.core.domain.glucose.NightscoutFallbackFailureReason
+import com.neon.ascent.core.domain.glucose.NightscoutFallbackStatus
 import com.neon.ascent.core.domain.glucose.Trend
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.ZoneOffset
@@ -164,6 +171,87 @@ class GlucoseUiFormattingTest {
                 fallbackUpdatedMillis = now - 5 * 60_000L,
                 nowMillis = now,
                 isShareUnreachable = true,
+            ),
+        )
+    }
+
+    @Test
+    fun formatDebugPollTimestamp_formatsNullAndExactClockWithAge() {
+        val baseMillis = (14 * 60 + 5) * 60_000L + 9_000L // 1970-01-01T14:05:09Z -> 2:05:09 PM UTC
+        assertEquals("Never", formatDebugPollTimestamp(null, baseMillis, ZoneOffset.UTC))
+        assertEquals(
+            "2:05:09 PM (Just now)",
+            formatDebugPollTimestamp(baseMillis, baseMillis + 15_000L, ZoneOffset.UTC),
+        )
+        assertEquals(
+            "2:05:09 PM (3 min ago)",
+            formatDebugPollTimestamp(baseMillis, baseMillis + 3 * 60_000L, ZoneOffset.UTC),
+        )
+    }
+
+    @Test
+    fun formatAlarmDecisionDebugSummary_formatsNullIdleActiveAndSnoozed() {
+        val ts = (14 * 60 + 5) * 60_000L + 9_000L // 2:05:09 PM UTC
+
+        assertEquals(
+            "NONE (not evaluated)",
+            formatAlarmDecisionDebugSummary(null, ZoneOffset.UTC),
+        )
+        assertEquals(
+            "IDLE · notify=false · prio=NORMAL",
+            formatAlarmDecisionDebugSummary(
+                AlarmDecision(
+                    state = AlarmState.Idle,
+                    shouldNotify = false,
+                    message = "",
+                    notificationPriority = NotificationPriority.NORMAL,
+                ),
+                ZoneOffset.UTC,
+            ),
+        )
+        assertEquals(
+            "ACTIVE(URGENT_LOW since 2:05:09 PM) · notify=true · prio=MAX",
+            formatAlarmDecisionDebugSummary(
+                AlarmDecision(
+                    state = AlarmState.Active(reason = AlarmReason.URGENT_LOW, since = ts),
+                    shouldNotify = true,
+                    message = "Urgent low: 52 mg/dL",
+                    notificationPriority = NotificationPriority.MAX,
+                ),
+                ZoneOffset.UTC,
+            ),
+        )
+        assertEquals(
+            "SNOOZED(HIGH until 2:05:09 PM) · notify=false · prio=NORMAL",
+            formatAlarmDecisionDebugSummary(
+                AlarmDecision(
+                    state = AlarmState.Snoozed(until = ts, previousReason = AlarmReason.HIGH),
+                    shouldNotify = false,
+                    message = "Snoozed",
+                    notificationPriority = NotificationPriority.NORMAL,
+                ),
+                ZoneOffset.UTC,
+            ),
+        )
+    }
+
+    @Test
+    fun formatNightscoutFallbackDebugTag_coversIdleSucceededAndFailed() {
+        assertNull(formatNightscoutFallbackDebugTag(NightscoutFallbackStatus.Idle))
+        assertEquals(
+            "NS ok (12)",
+            formatNightscoutFallbackDebugTag(
+                NightscoutFallbackStatus.Succeeded(readingCount = 12, atMillis = 1_000L),
+            ),
+        )
+        assertEquals(
+            "NS err (UNAUTHORIZED 401)",
+            formatNightscoutFallbackDebugTag(
+                NightscoutFallbackStatus.Failed(
+                    reason = NightscoutFallbackFailureReason.UNAUTHORIZED,
+                    httpCode = 401,
+                    atMillis = 1_000L,
+                ),
             ),
         )
     }

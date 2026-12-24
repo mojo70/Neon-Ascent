@@ -82,6 +82,24 @@ internal class FollowerNotificationCoordinator(
         private set
 
     /**
+     * Seeds [currentState] from a persisted [AlarmState.Snoozed] after process death or service
+     * restart without overwriting an already-active or longer-lived alarm state.
+     */
+    fun restoreSnoozedState(
+        snoozed: AlarmState.Snoozed,
+        now: Long,
+    ) {
+        if (snoozed.until <= now) return
+        val existing = currentState
+        if (existing is AlarmState.Idle ||
+            (existing is AlarmState.Snoozed && snoozed.until > existing.until)
+        ) {
+            currentState = snoozed
+            lastDecisionMessage = ""
+        }
+    }
+
+    /**
      * Evaluates the latest [reading] and [rule] against [currentState] and produces the exact
      * status notification update (same ID) and alarm notification action.
      */
@@ -250,7 +268,7 @@ internal class FollowerNotificationCoordinator(
         }
 
         return AlarmNotificationSpec(
-            notificationId = FollowerService.ALARM_NOTIFICATION_ID,
+            notificationId = FollowerService.TEST_ALARM_NOTIFICATION_ID,
             channelId = channelId,
             title = title,
             body = body,

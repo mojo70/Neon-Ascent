@@ -724,7 +724,8 @@ fun AppNavigation(
             )
         ) {
             GlucoseScreen(
-                onBack = { navController.popBackStack() }
+                onBack = { navController.popBackStack() },
+                showDebugDiagnostics = BuildConfig.DEBUG,
             )
         }
 

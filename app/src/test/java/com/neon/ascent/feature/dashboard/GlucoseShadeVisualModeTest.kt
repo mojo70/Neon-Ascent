@@ -42,19 +42,48 @@ class GlucoseShadeVisualModeTest {
         assertEquals(pilot.accent, glucoseClauseColor(GlucoseClauseTrigger.RAPID_RISE, pilot))
         assertEquals(pilot.inkMuted, glucoseClauseColor(GlucoseClauseTrigger.NO_DATA, pilot))
 
-        // CYBER uses existing neon palette and muted token
+        // CYBER uses existing neon palette and readable slate for NO_DATA
         assertEquals(NeonRed, glucoseClauseColor(GlucoseClauseTrigger.URGENT_LOW, cyber))
         assertEquals(NeonYellow, glucoseClauseColor(GlucoseClauseTrigger.RAPID_FALL, cyber))
-        assertEquals(cyber.inkMuted, glucoseClauseColor(GlucoseClauseTrigger.NO_DATA, cyber))
+        assertEquals(CyberBriefNoDataInk, glucoseClauseColor(GlucoseClauseTrigger.NO_DATA, cyber))
 
-        // Guaranteed contrast: never matches canvas or surface in any mode
+        // Guaranteed WCAG AA (>= 4.5:1) contrast on NeuralBriefCard background in every mode
         listOf(cyber, steve, pilot).forEach { theme ->
+            val cardBg = if (theme.mode == com.neon.ascent.core.common.VisualMode.STEVE) {
+                theme.surface
+            } else {
+                val a = theme.overlay.alpha
+                androidx.compose.ui.graphics.Color(
+                    red = theme.overlay.red * a + theme.canvas.red * (1f - a),
+                    green = theme.overlay.green * a + theme.canvas.green * (1f - a),
+                    blue = theme.overlay.blue * a + theme.canvas.blue * (1f - a),
+                    alpha = 1f,
+                )
+            }
             GlucoseClauseTrigger.entries.forEach { trigger ->
                 val color = glucoseClauseColor(trigger, theme)
                 assertNotEquals("Trigger $trigger must not blend into canvas in ${theme.mode}", theme.canvas, color)
                 assertNotEquals("Trigger $trigger must not blend into surface in ${theme.mode}", theme.surface, color)
+                val ratio = wcagContrastRatio(color, cardBg)
+                assertTrue(
+                    "Expected >= 4.5:1 contrast for $trigger in ${theme.mode}, got $ratio",
+                    ratio >= 4.5,
+                )
             }
         }
+    }
+
+    private fun wcagContrastRatio(
+        fg: androidx.compose.ui.graphics.Color,
+        bg: androidx.compose.ui.graphics.Color,
+    ): Double {
+        fun channel(c: Float): Double =
+            if (c <= 0.03928f) c / 12.92 else Math.pow((c + 0.055) / 1.055, 2.4)
+        fun luminance(color: androidx.compose.ui.graphics.Color): Double =
+            0.2126 * channel(color.red) + 0.7152 * channel(color.green) + 0.0722 * channel(color.blue)
+        val l1 = luminance(fg)
+        val l2 = luminance(bg)
+        return (maxOf(l1, l2) + 0.05) / (minOf(l1, l2) + 0.05)
     }
 
     @Test

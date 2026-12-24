@@ -51,6 +51,15 @@ class NeonAscentApplication : Application(), Configuration.Provider {
             Log.e("NeonAscentApplication", "Failed to load SQLCipher libs", e)
         }
         
+        // Restore background glucose follower immediately without waiting on AI warmup or imports
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                followerController.restoreIfEnabled()
+            } catch (e: Throwable) {
+                Log.e("NeonAscentApplication", "Failed to restore FollowerService", e)
+            }
+        }
+
         // Background tasks: Recompute accomplishments if needed, warmup AI core & run Chronicle import
         CoroutineScope(Dispatchers.IO).launch {
             try {
@@ -73,11 +82,6 @@ class NeonAscentApplication : Application(), Configuration.Provider {
                 chronicleImportUseCase.runImport()
             } catch (e: Throwable) {
                 Log.e("NeonAscentApplication", "Failed to run Chronicle import", e)
-            }
-            try {
-                followerController.restoreIfEnabled()
-            } catch (e: Throwable) {
-                Log.e("NeonAscentApplication", "Failed to restore FollowerService", e)
             }
         }
     }

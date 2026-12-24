@@ -230,4 +230,85 @@ class MultiAccountFollowerCoordinatorTest {
         assertNull(coordinator.alarmStateFor(mayaAcct.id))
         assertEquals(AlarmState.Idle, coordinator.alarmStateFor(selfAcct.id))
     }
+
+    @Test
+    fun `restoreSnoozedStates keeps snoozed subject suppressed across restart without affecting other subjects`() {
+        val coordinator = MultiAccountFollowerCoordinator(zoneId = ZoneOffset.UTC)
+        val t0 = 1_700_000_000_000L
+
+        val selfAcct = GlucoseAccount.self(id = "acct_self")
+        val mayaAcct = GlucoseAccount.other(displayName = "Maya", id = "acct_maya")
+
+        coordinator.restoreSnoozedStates(
+            accounts = listOf(selfAcct, mayaAcct),
+            snoozedBySubjectId = mapOf(
+                mayaAcct.subjectId to AlarmState.Snoozed(
+                    until = t0 + 15 * 60_000L,
+                    previousReason = AlarmReason.LOW,
+                ),
+            ),
+            now = t0,
+        )
+
+        val plan = coordinator.evaluateAll(
+            inputs = listOf(
+                AccountEvaluationInput(
+                    account = selfAcct,
+                    reading = GlucoseReading(value = 65, timestamp = t0, trend = Trend.Down, subjectId = selfAcct.subjectId),
+                    lastSuccessfulPollMillis = t0,
+                    pollResult = null,
+                ),
+                AccountEvaluationInput(
+                    account = mayaAcct,
+                    reading = GlucoseReading(value = 65, timestamp = t0, trend = Trend.Down, subjectId = mayaAcct.subjectId),
+                    lastSuccessfulPollMillis = t0,
+                    pollResult = null,
+                ),
+            ),
+            now = t0 + 60_000L,
+        )
+
+        // SELF was NOT snoozed -> fires LOW alarm
+        assertTrue(plan.alarmActions.first { it.accountId == selfAcct.id }.action is AlarmNotificationAction.Post)
+        assertTrue(coordinator.alarmStateFor(selfAcct.id) is AlarmState.Active)
+
+        // Maya WAS snoozed before restart -> remains snoozed and suppressed
+        assertEquals(
+            AlarmNotificationAction.Cancel,
+            plan.alarmActions.first { it.accountId == mayaAcct.id }.action,
+        )
+        assertTrue(coordinator.alarmStateFor(mayaAcct.id) is AlarmState.Snoozed)
+    }
+
+    @Test
+    fun `dismissing test alarm cancels only TEST_ALARM_NOTIFICATION_ID and preserves live SELF alarm`() {
+        val coordinator = MultiAccountFollowerCoordinator(zoneId = ZoneOffset.UTC)
+        val t0 = 1_700_000_000_000L
+        val selfAcct = GlucoseAccount.self(id = "acct_self")
+        val inputs = listOf(
+            AccountEvaluationInput(
+                account = selfAcct,
+                reading = GlucoseReading(value = 64, timestamp = t0, trend = Trend.Down, subjectId = selfAcct.subjectId),
+                lastSuccessfulPollMillis = t0,
+                pollResult = null,
+            ),
+        )
+
+        coordinator.evaluateAll(inputs = inputs, now = t0 + 5_000L)
+        assertTrue(coordinator.alarmStateFor(selfAcct.id) is AlarmState.Active)
+
+        val dismissTestPlan = coordinator.snooze(
+            accountId = null,
+            reasonOverride = AlarmReason.URGENT_LOW,
+            snoozeMinutes = 15,
+            now = t0 + 10_000L,
+            isTestAlarm = true,
+            inputs = inputs,
+        )
+
+        assertEquals(setOf(FollowerService.TEST_ALARM_NOTIFICATION_ID), dismissTestPlan.cancelledNotificationIds)
+        assertFalse(FollowerService.ALARM_NOTIFICATION_ID in dismissTestPlan.cancelledNotificationIds)
+        assertTrue(dismissTestPlan.alarmActions.isEmpty())
+        assertTrue(coordinator.alarmStateFor(selfAcct.id) is AlarmState.Active)
+    }
 }

@@ -236,7 +236,9 @@ class FollowerNotificationCoordinatorTest {
 
         val testSpec = coordinator.createTestAlarmSpec(AlarmReason.URGENT_LOW)
 
-        assertEquals(FollowerService.ALARM_NOTIFICATION_ID, testSpec.notificationId)
+        assertEquals(FollowerService.TEST_ALARM_NOTIFICATION_ID, testSpec.notificationId)
+        assertTrue(testSpec.notificationId != FollowerService.ALARM_NOTIFICATION_ID)
+        assertTrue(testSpec.notificationId != FollowerService.STATUS_NOTIFICATION_ID)
         assertEquals(GlucoseNotificationChannels.CHANNEL_GLUCOSE_ALARM, testSpec.channelId)
         assertEquals(NotificationPriority.MAX, testSpec.priority)
         assertTrue(testSpec.useFullScreenIntent)
@@ -245,7 +247,7 @@ class FollowerNotificationCoordinatorTest {
         // Live alarm state must remain untouched
         assertEquals(AlarmState.Idle, coordinator.currentState)
 
-        // Dismissing the test alarm cancels ONLY ALARM_NOTIFICATION_ID without snoozing live state
+        // Dismissing the test alarm cancels ONLY the test alarm without snoozing live state
         val dismissPlan = coordinator.snooze(
             reasonOverride = AlarmReason.URGENT_LOW,
             snoozeMinutes = 15,
@@ -256,5 +258,41 @@ class FollowerNotificationCoordinatorTest {
         )
         assertEquals(AlarmNotificationAction.Cancel, dismissPlan.alarmAction)
         assertEquals(AlarmState.Idle, coordinator.currentState)
+    }
+
+    @Test
+    fun restoreSnoozedState_suppressesReAlertAfterProcessRestartUntilExpiryOrEscalation() {
+        val coordinator = FollowerNotificationCoordinator(zoneId = ZoneOffset.UTC)
+        val t0 = 1_700_000_000_000L
+        val snoozedUntil = t0 + 15 * 60_000L
+
+        coordinator.restoreSnoozedState(
+            snoozed = AlarmState.Snoozed(until = snoozedUntil, previousReason = AlarmReason.LOW),
+            now = t0,
+        )
+        assertTrue(coordinator.currentState is AlarmState.Snoozed)
+
+        // Same LOW condition while snoozed -> remains suppressed (no duplicate alarm after restart)
+        val suppressed = coordinator.evaluate(
+            reading = GlucoseReading(value = 64, timestamp = t0 + 60_000L, trend = Trend.Flat),
+            rule = defaultRule,
+            now = t0 + 2 * 60_000L,
+            lastSuccessfulPollMillis = t0 + 2 * 60_000L,
+        )
+        assertEquals(AlarmNotificationAction.Cancel, suppressed.alarmAction)
+        assertTrue(coordinator.currentState is AlarmState.Snoozed)
+
+        // Escalation to URGENT_LOW still breaks restored snooze immediately
+        val escalated = coordinator.evaluate(
+            reading = GlucoseReading(value = 50, timestamp = t0 + 3 * 60_000L, trend = Trend.DoubleDown),
+            rule = defaultRule,
+            now = t0 + 3 * 60_000L,
+            lastSuccessfulPollMillis = t0 + 3 * 60_000L,
+        )
+        assertTrue(escalated.alarmAction is AlarmNotificationAction.Post)
+        assertEquals(
+            AlarmReason.URGENT_LOW,
+            (escalated.alarmAction as AlarmNotificationAction.Post).spec.snoozeReason,
+        )
     }
 }

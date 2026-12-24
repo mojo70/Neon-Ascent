@@ -56,6 +56,29 @@ internal class MultiAccountFollowerCoordinator(
     private val notificationIds = LinkedHashMap<String, Int>()
     private var nextOtherSlot = 0
 
+    /**
+     * Seeds per-account coordinators from persisted [AlarmState.Snoozed] entries keyed by subject ID
+     * after process death or service restart, preserving strict per-account isolation.
+     */
+    fun restoreSnoozedStates(
+        accounts: List<GlucoseAccount>,
+        snoozedBySubjectId: Map<String, AlarmState.Snoozed>,
+        now: Long,
+    ) {
+        if (snoozedBySubjectId.isEmpty()) return
+        accounts
+            .filter { it.enabled }
+            .forEach { account ->
+                val snoozed = snoozedBySubjectId[account.subjectId] ?: return@forEach
+                if (snoozed.until <= now) return@forEach
+                val coordinator = coordinators.getOrPut(account.id) {
+                    FollowerNotificationCoordinator(alarmEngine = alarmEngine, zoneId = zoneId)
+                }
+                resolveNotificationId(account)
+                coordinator.restoreSnoozedState(snoozed = snoozed, now = now)
+            }
+    }
+
     /** Evaluates every enabled account independently and returns isolated alarm actions. */
     fun evaluateAll(
         inputs: List<AccountEvaluationInput>,
@@ -155,7 +178,7 @@ internal class MultiAccountFollowerCoordinator(
             return MultiAccountNotificationPlan(
                 statusUpdate = buildPrimaryStatusSpec(enabledInputs),
                 alarmActions = emptyList(),
-                cancelledNotificationIds = setOf(FollowerService.ALARM_NOTIFICATION_ID),
+                cancelledNotificationIds = setOf(FollowerService.TEST_ALARM_NOTIFICATION_ID),
             )
         }
 
@@ -207,7 +230,9 @@ internal class MultiAccountFollowerCoordinator(
 
     /** Returns all currently tracked per-account alarm notification IDs for clean teardown. */
     fun allTrackedNotificationIds(): Set<Int> =
-        notificationIds.values.toSet() + FollowerService.ALARM_NOTIFICATION_ID
+        notificationIds.values.toSet() +
+            FollowerService.ALARM_NOTIFICATION_ID +
+            FollowerService.TEST_ALARM_NOTIFICATION_ID
 
     /** Clears all tracked per-account state on service stop. */
     fun reset() {
@@ -222,14 +247,18 @@ internal class MultiAccountFollowerCoordinator(
             return FollowerService.ALARM_NOTIFICATION_ID
         }
         val existing = notificationIds[account.id]
-        if (existing != null && existing != FollowerService.ALARM_NOTIFICATION_ID) {
+        if (existing != null &&
+            existing != FollowerService.ALARM_NOTIFICATION_ID &&
+            existing != FollowerService.TEST_ALARM_NOTIFICATION_ID
+        ) {
             return existing
         }
         val used = notificationIds.values.toSet()
         var candidate = FollowerService.OTHER_ALARM_NOTIFICATION_ID_BASE + nextOtherSlot
         while (candidate in used ||
             candidate == FollowerService.STATUS_NOTIFICATION_ID ||
-            candidate == FollowerService.ALARM_NOTIFICATION_ID
+            candidate == FollowerService.ALARM_NOTIFICATION_ID ||
+            candidate == FollowerService.TEST_ALARM_NOTIFICATION_ID
         ) {
             nextOtherSlot++
             candidate = FollowerService.OTHER_ALARM_NOTIFICATION_ID_BASE + nextOtherSlot

@@ -6,8 +6,11 @@ import com.neon.ascent.core.common.NeonRed
 import com.neon.ascent.core.common.NeonThemeData
 import com.neon.ascent.core.common.NeonYellow
 import com.neon.ascent.core.common.VisualMode
+import com.neon.ascent.core.domain.alarm.AlarmDecision
 import com.neon.ascent.core.domain.alarm.AlarmRule
+import com.neon.ascent.core.domain.alarm.AlarmState
 import com.neon.ascent.core.domain.glucose.GlucoseReading
+import com.neon.ascent.core.domain.glucose.NightscoutFallbackStatus
 import com.neon.ascent.core.domain.glucose.Trend
 import java.time.Instant
 import java.time.ZoneId
@@ -18,6 +21,7 @@ private const val MILLIS_PER_MINUTE = 60_000L
 private const val MINUTES_PER_HOUR = 60L
 private const val HOURS_PER_DAY = 24L
 private val CLOCK_TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("h:mm a")
+private val DEBUG_CLOCK_TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("h:mm:ss a")
 
 /**
  * Visual range band for a glucose reading relative to an [AlarmRule].
@@ -152,6 +156,29 @@ internal fun formatLastSuccessfulPoll(
 }
 
 /**
+ * Readable secondary/muted ink across CYBER, STEVE, and PILOT modes.
+ *
+ * In CYBER mode, the global `theme.inkMuted` (`#5A6E78`) drops to ~3.3–3.8:1 on dark surfaces;
+ * elevating the slate luminance preserves the cool muted aesthetic while maintaining >= 6.4:1
+ * WCAG AA contrast across canvas, surface, and raised surface containers.
+ */
+internal fun glucoseMutedInk(theme: NeonThemeData): Color = when (theme.mode) {
+    VisualMode.CYBER -> Color(0xFF8AA1AE)
+    VisualMode.STEVE, VisualMode.PILOT -> theme.inkMuted
+}
+
+/**
+ * Readable accented foreground color for tinted chips, badges, and outlined buttons.
+ *
+ * In PILOT mode, `theme.accent` (`#FF1744`) over a tinted red container drops just below 4.5:1;
+ * `theme.ink` (`#FF5252`) stays strictly within the red night-vision palette at > 5.3:1.
+ */
+internal fun glucoseSelectedChipTextColor(theme: NeonThemeData): Color = when (theme.mode) {
+    VisualMode.PILOT -> theme.ink
+    VisualMode.STEVE, VisualMode.CYBER -> theme.accent
+}
+
+/**
  * Maps a [GlucoseZone] to a mode-aware, high-contrast color across CYBER, STEVE, and PILOT themes.
  */
 internal fun glucoseZoneColor(
@@ -169,13 +196,70 @@ internal fun glucoseZoneColor(
             GlucoseZone.IN_RANGE -> theme.inkMuted
             GlucoseZone.NEAR_THRESHOLD -> theme.accent
             GlucoseZone.OUT_OF_RANGE -> theme.ink
-            GlucoseZone.NO_DATA -> theme.inkFaint
+            GlucoseZone.NO_DATA -> theme.inkMuted
         }
         VisualMode.CYBER -> when (zone) {
             GlucoseZone.IN_RANGE -> NeonGreen
             GlucoseZone.NEAR_THRESHOLD -> NeonYellow
             GlucoseZone.OUT_OF_RANGE -> NeonRed
-            GlucoseZone.NO_DATA -> theme.inkMuted
+            GlucoseZone.NO_DATA -> glucoseMutedInk(theme)
         }
     }
 }
+
+/**
+ * Debug-only formatter showing exact clock timestamp plus relative age for a poll epoch
+ * (e.g. `"1:04:12 PM (2 min ago)"` or `"Never"`).
+ */
+internal fun formatDebugPollTimestamp(
+    epochMillis: Long?,
+    nowMillis: Long,
+    zoneId: ZoneId = ZoneId.systemDefault(),
+): String {
+    if (epochMillis == null) return "Never"
+    val clock = DEBUG_CLOCK_TIME_FORMATTER.format(Instant.ofEpochMilli(epochMillis).atZone(zoneId))
+    val age = formatReadingAge(epochMillis, nowMillis)
+    return "$clock ($age)"
+}
+
+/**
+ * Debug-only single-line summary of the current [AlarmDecision] for field validation.
+ */
+internal fun formatAlarmDecisionDebugSummary(
+    decision: AlarmDecision?,
+    zoneId: ZoneId = ZoneId.systemDefault(),
+): String {
+    if (decision == null) return "NONE (not evaluated)"
+    val statePart = when (val state = decision.state) {
+        AlarmState.Idle -> "IDLE"
+        is AlarmState.Active -> {
+            val since = DEBUG_CLOCK_TIME_FORMATTER.format(
+                Instant.ofEpochMilli(state.since).atZone(zoneId),
+            )
+            "ACTIVE(${state.reason.name} since $since)"
+        }
+
+        is AlarmState.Snoozed -> {
+            val until = DEBUG_CLOCK_TIME_FORMATTER.format(
+                Instant.ofEpochMilli(state.until).atZone(zoneId),
+            )
+            "SNOOZED(${state.previousReason.name} until $until)"
+        }
+    }
+    return "$statePart · notify=${decision.shouldNotify} · prio=${decision.notificationPriority.name}"
+}
+
+/**
+ * Debug-only short tag describing the latest Nightscout fallback runtime outcome, or `null` when idle.
+ */
+internal fun formatNightscoutFallbackDebugTag(
+    status: NightscoutFallbackStatus,
+): String? = when (status) {
+    NightscoutFallbackStatus.Idle -> null
+    is NightscoutFallbackStatus.Succeeded -> "NS ok (${status.readingCount})"
+    is NightscoutFallbackStatus.Failed -> {
+        val codeSuffix = status.httpCode?.let { " $it" }.orEmpty()
+        "NS err (${status.reason.name}$codeSuffix)"
+    }
+}
+

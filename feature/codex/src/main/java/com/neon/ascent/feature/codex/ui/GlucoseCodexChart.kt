@@ -8,6 +8,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,13 +20,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -38,11 +36,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -111,7 +111,8 @@ fun GlucoseCodexChart(
         }
 
         val seriesColor = theme.accent
-        val labelColor = theme.inkMuted
+        val accentTextColor = codexSelectedAccentInk(theme)
+        val labelColor = codexMutedInk(theme)
         val gridColor = when (theme.mode) {
             VisualMode.PILOT -> theme.hairline.copy(alpha = 0.35f)
             VisualMode.STEVE -> theme.hairline
@@ -185,7 +186,7 @@ fun GlucoseCodexChart(
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = headerText,
-                        color = seriesColor,
+                        color = accentTextColor,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Black,
                         fontFamily = FontFamily.Monospace
@@ -242,7 +243,7 @@ fun GlucoseCodexChart(
                                     Text(
                                         text = pointSourceBadge,
                                         color = labelColor,
-                                        fontSize = 8.sp,
+                                        fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
                                         letterSpacing = 0.6.sp,
                                         fontFamily = FontFamily.Monospace
@@ -252,7 +253,7 @@ fun GlucoseCodexChart(
                             Icon(
                                 imageVector = Icons.Default.Close,
                                 contentDescription = "Clear Selection",
-                                tint = seriesColor,
+                                tint = accentTextColor,
                                 modifier = Modifier
                                     .clickable { selectedIndex = null }
                                     .padding(4.dp)
@@ -272,7 +273,7 @@ fun GlucoseCodexChart(
             ) {
                 Column(
                     modifier = Modifier
-                        .width(42.dp)
+                        .width(44.dp)
                         .fillMaxHeight(),
                     verticalArrangement = Arrangement.SpaceBetween,
                     horizontalAlignment = Alignment.End
@@ -280,21 +281,21 @@ fun GlucoseCodexChart(
                     Text(
                         text = maxLabel,
                         color = labelColor,
-                        fontSize = 8.sp,
+                        fontSize = 10.sp,
                         fontFamily = FontFamily.Monospace,
                         maxLines = 1
                     )
                     Text(
                         text = midLabel,
                         color = labelColor,
-                        fontSize = 8.sp,
+                        fontSize = 10.sp,
                         fontFamily = FontFamily.Monospace,
                         maxLines = 1
                     )
                     Text(
                         text = minLabel,
                         color = labelColor,
-                        fontSize = 8.sp,
+                        fontSize = 10.sp,
                         fontFamily = FontFamily.Monospace,
                         maxLines = 1
                     )
@@ -493,20 +494,20 @@ fun GlucoseCodexChart(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 48.dp),
+                    .padding(start = 50.dp),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
                     text = startDateStr,
                     color = labelColor,
-                    fontSize = 8.sp,
+                    fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace
                 )
                 if (points.size > 2) {
                     Text(
                         text = midDateStr,
                         color = labelColor,
-                        fontSize = 8.sp,
+                        fontSize = 10.sp,
                         fontFamily = FontFamily.Monospace
                     )
                 }
@@ -514,7 +515,7 @@ fun GlucoseCodexChart(
                     Text(
                         text = endDateStr,
                         color = labelColor,
-                        fontSize = 8.sp,
+                        fontSize = 10.sp,
                         fontFamily = FontFamily.Monospace
                     )
                 }
@@ -522,6 +523,16 @@ fun GlucoseCodexChart(
         }
     }
     }
+}
+
+private fun codexMutedInk(theme: NeonThemeData): Color = when (theme.mode) {
+    VisualMode.CYBER -> Color(0xFF8AA1AE)
+    VisualMode.STEVE, VisualMode.PILOT -> theme.inkMuted
+}
+
+private fun codexSelectedAccentInk(theme: NeonThemeData): Color = when (theme.mode) {
+    VisualMode.PILOT -> theme.ink
+    VisualMode.STEVE, VisualMode.CYBER -> theme.accent
 }
 
 @Composable
@@ -532,46 +543,46 @@ private fun GlucoseSubjectSelectorRow(
     modifier: Modifier = Modifier
 ) {
     val theme = LocalNeonTheme.current
-    LazyRow(
-        modifier = modifier.fillMaxWidth(),
+    val mutedInk = codexMutedInk(theme)
+    val selectedTextColor = codexSelectedAccentInk(theme)
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        items(subjects, key = { it.id }) { subject ->
+        subjects.forEach { subject ->
             val isSelected = subject.id == selectedSubject.id
             val label = subject.resolvedDisplayName.uppercase(Locale.US)
-            FilterChip(
-                selected = isSelected,
+            Surface(
                 onClick = { onSubjectSelected(subject.id) },
                 modifier = Modifier.semantics {
                     contentDescription = "GLUCOSE_SUBJECT_${subject.id}"
+                    selected = isSelected
                 },
-                label = {
-                    Text(
-                        text = label,
-                        fontSize = 10.sp,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                        maxLines = 1
-                    )
+                color = when {
+                    !isSelected -> theme.surface
+                    theme.mode == VisualMode.STEVE -> theme.surfaceRaised
+                    else -> theme.accent.copy(alpha = 0.16f)
                 },
-                colors = FilterChipDefaults.filterChipColors(
-                    containerColor = theme.surface,
-                    labelColor = theme.inkMuted,
-                    selectedContainerColor = if (theme.mode == VisualMode.STEVE) {
-                        theme.surfaceRaised
-                    } else {
-                        theme.accent.copy(alpha = 0.18f)
-                    },
-                    selectedLabelColor = theme.accent
-                ),
-                border = FilterChipDefaults.filterChipBorder(
-                    enabled = true,
-                    selected = isSelected,
-                    borderColor = theme.hairline,
-                    selectedBorderColor = theme.accent
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (isSelected) theme.accent else theme.hairline
                 )
-            )
+            ) {
+                Text(
+                    text = label,
+                    color = if (isSelected) selectedTextColor else mutedInk,
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                )
+            }
         }
     }
 }
@@ -583,6 +594,7 @@ private fun GlucoseSourceTag(
     accented: Boolean = false
 ) {
     val theme = LocalNeonTheme.current
+    val mutedInk = codexMutedInk(theme)
     Surface(
         modifier = modifier,
         color = theme.surfaceRaised,
@@ -594,12 +606,12 @@ private fun GlucoseSourceTag(
     ) {
         Text(
             text = label,
-            color = if (accented) theme.ink else theme.inkMuted,
-            fontSize = 8.sp,
+            color = if (accented) theme.ink else mutedInk,
+            fontSize = 10.sp,
             fontWeight = FontWeight.Bold,
             letterSpacing = 0.5.sp,
             fontFamily = FontFamily.Monospace,
-            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
         )
     }
 }
@@ -611,6 +623,7 @@ fun GlucoseCodexEmptyState(
     subject: GlucoseSubject = GlucoseSubject.self()
 ) {
     val theme = LocalNeonTheme.current
+    val mutedInk = codexMutedInk(theme)
     Surface(
         modifier = modifier
             .fillMaxWidth()
@@ -636,8 +649,8 @@ fun GlucoseCodexEmptyState(
                 )
                 Text(
                     text = "No glucose readings for ${subject.resolvedDisplayName} in $periodLabel window (mg/dL).",
-                    color = theme.inkMuted,
-                    fontSize = 10.sp,
+                    color = mutedInk,
+                    fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
                     textAlign = TextAlign.Center
                 )

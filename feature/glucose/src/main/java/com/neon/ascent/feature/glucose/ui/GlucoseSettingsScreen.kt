@@ -88,6 +88,8 @@ import com.neon.ascent.feature.glucose.ui.components.GlucoseAccountEditorDialog
 import com.neon.ascent.feature.glucose.ui.components.GlucoseAccountsCard
 import com.neon.ascent.feature.glucose.ui.components.GlucoseZone
 import com.neon.ascent.feature.glucose.ui.components.NightscoutSettingsCard
+import com.neon.ascent.feature.glucose.ui.components.glucoseMutedInk
+import com.neon.ascent.feature.glucose.ui.components.glucoseSelectedChipTextColor
 import com.neon.ascent.feature.glucose.ui.components.glucoseZoneColor
 
 /**
@@ -146,6 +148,8 @@ internal fun GlucoseSettingsScreen(
     ) -> Unit = { _, _, _, _ -> },
     onResetAccountNightscoutTestState: () -> Unit = {},
     onDismissAccountMutationError: () -> Unit = {},
+    showDebugDiagnostics: Boolean = false,
+    nowMillis: Long = System.currentTimeMillis(),
 ) {
     val theme = LocalNeonTheme.current
     var showAccountEditor by remember { mutableStateOf(false) }
@@ -215,6 +219,8 @@ internal fun GlucoseSettingsScreen(
                     accountPendingDelete = item
                 },
                 onToggleEnabled = onToggleAccountEnabled,
+                showDebugDiagnostics = showDebugDiagnostics,
+                nowMillis = nowMillis,
             )
 
             val hasManagedAccounts = uiState.accounts.isNotEmpty()
@@ -1167,7 +1173,7 @@ private fun SelectionChipButton(
     val theme = LocalNeonTheme.current
     val containerColor = if (selected) theme.accent.copy(alpha = 0.18f) else theme.canvas
     val borderColor = if (selected) theme.accent else theme.hairline
-    val textColor = if (selected) theme.accent else theme.inkMuted
+    val textColor = if (selected) glucoseSelectedChipTextColor(theme) else glucoseMutedInk(theme)
 
     OutlinedButton(
         onClick = onClick,

@@ -225,10 +225,55 @@ class DeckGlucoseCardTest {
         )
 
         // PILOT stays strictly within red night-vision cockpit theme tokens
+        // and keeps NO_DATA readable (inkMuted instead of low-contrast inkFaint)
         assertEquals(pilot.inkMuted, glucoseZoneColor(GlucoseZone.IN_RANGE, pilot))
         assertEquals(pilot.accent, glucoseZoneColor(GlucoseZone.NEAR_THRESHOLD, pilot))
         assertEquals(pilot.ink, glucoseZoneColor(GlucoseZone.OUT_OF_RANGE, pilot))
-        assertEquals(pilot.inkFaint, glucoseZoneColor(GlucoseZone.NO_DATA, pilot))
+        assertEquals(pilot.inkMuted, glucoseZoneColor(GlucoseZone.NO_DATA, pilot))
+
+        // Every mode keeps zone colors and muted ink >= 4.5:1 WCAG AA contrast on card surface
+        listOf(cyber, steve, pilot).forEach { theme ->
+            GlucoseZone.entries.forEach { zone ->
+                val fg = glucoseZoneColor(zone, theme)
+                val ratio = wcagContrastRatio(fg, theme.surface)
+                assertTrue(
+                    "Expected >= 4.5:1 contrast for $zone in ${theme.mode}, got $ratio",
+                    ratio >= 4.5,
+                )
+            }
+            val mutedRatio = wcagContrastRatio(glucoseMutedInk(theme), theme.surface)
+            assertTrue(
+                "Expected >= 4.5:1 contrast for muted ink in ${theme.mode}, got $mutedRatio",
+                mutedRatio >= 4.5,
+            )
+            val selectedChipBg = androidx.compose.ui.graphics.Color(
+                red = theme.accent.red * 0.16f + theme.surface.red * 0.84f,
+                green = theme.accent.green * 0.16f + theme.surface.green * 0.84f,
+                blue = theme.accent.blue * 0.16f + theme.surface.blue * 0.84f,
+                alpha = 1f,
+            )
+            val selectedChipRatio = wcagContrastRatio(
+                glucoseSelectedChipTextColor(theme),
+                selectedChipBg,
+            )
+            assertTrue(
+                "Expected >= 4.5:1 contrast for selected chip in ${theme.mode}, got $selectedChipRatio",
+                selectedChipRatio >= 4.5,
+            )
+        }
+    }
+
+    private fun wcagContrastRatio(
+        fg: androidx.compose.ui.graphics.Color,
+        bg: androidx.compose.ui.graphics.Color,
+    ): Double {
+        fun channel(c: Float): Double =
+            if (c <= 0.03928f) c / 12.92 else Math.pow((c + 0.055) / 1.055, 2.4)
+        fun luminance(color: androidx.compose.ui.graphics.Color): Double =
+            0.2126 * channel(color.red) + 0.7152 * channel(color.green) + 0.0722 * channel(color.blue)
+        val l1 = luminance(fg)
+        val l2 = luminance(bg)
+        return (maxOf(l1, l2) + 0.05) / (minOf(l1, l2) + 0.05)
     }
 
     @Test

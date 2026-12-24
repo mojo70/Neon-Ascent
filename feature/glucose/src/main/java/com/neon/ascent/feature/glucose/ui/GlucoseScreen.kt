@@ -95,6 +95,7 @@ import com.neon.ascent.core.domain.glucose.GlucoseSubjectType
 import com.neon.ascent.core.domain.glucose.NightscoutFallbackSettings
 import com.neon.ascent.core.domain.glucose.Trend
 import com.neon.ascent.feature.glucose.ui.components.AlarmControls
+import com.neon.ascent.feature.glucose.ui.components.GlucoseDebugDiagnosticsCard
 import com.neon.ascent.feature.glucose.ui.components.GlucoseZone
 import com.neon.ascent.feature.glucose.ui.components.MiniGraph
 import com.neon.ascent.feature.glucose.ui.components.NightscoutSettingsDialog
@@ -111,6 +112,7 @@ import kotlin.time.Duration.Companion.seconds
 fun GlucoseScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    showDebugDiagnostics: Boolean = false,
     viewModel: GlucoseViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -181,6 +183,7 @@ fun GlucoseScreen(
         onTestAccountNightscout = viewModel::testAccountNightscoutConnection,
         onResetAccountNightscoutTestState = viewModel::resetAccountNightscoutTestState,
         onDismissAccountMutationError = viewModel::dismissAccountMutationError,
+        showDebugDiagnostics = showDebugDiagnostics,
         modifier = modifier,
     )
 }
@@ -263,6 +266,7 @@ internal fun GlucoseScreenContent(
     ) -> Unit = { _, _, _, _ -> },
     onResetAccountNightscoutTestState: () -> Unit = {},
     onDismissAccountMutationError: () -> Unit = {},
+    showDebugDiagnostics: Boolean = false,
 ) {
     val theme = LocalNeonTheme.current
     var showSettings by remember { mutableStateOf(false) }
@@ -307,6 +311,8 @@ internal fun GlucoseScreenContent(
             onTestAccountNightscout = onTestAccountNightscout,
             onResetAccountNightscoutTestState = onResetAccountNightscoutTestState,
             onDismissAccountMutationError = onDismissAccountMutationError,
+            showDebugDiagnostics = showDebugDiagnostics,
+            nowMillis = nowMillis,
             modifier = modifier,
         )
     } else {
@@ -423,6 +429,14 @@ internal fun GlucoseScreenContent(
                         onConfigureCredentials = openCredentialsEntry,
                         onTestAlarm = onTestAlarm,
                     )
+
+                    if (showDebugDiagnostics) {
+                        GlucoseDebugDiagnosticsCard(
+                            uiState = uiState,
+                            nowMillis = nowMillis,
+                            onForcePoll = onRefresh,
+                        )
+                    }
 
                     Spacer(modifier = Modifier.height(8.dp))
                 }

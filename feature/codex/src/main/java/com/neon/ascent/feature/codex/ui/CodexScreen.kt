@@ -848,8 +848,12 @@ fun VitalsWing(
                     },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = if (theme.mode == VisualMode.STEVE) theme.ink else theme.accent.copy(alpha = 0.25f),
-                        selectedLabelColor = if (theme.mode == VisualMode.STEVE) theme.canvas else theme.accent,
-                        labelColor = theme.inkMuted
+                        selectedLabelColor = when (theme.mode) {
+                            VisualMode.STEVE -> theme.canvas
+                            VisualMode.PILOT -> theme.ink
+                            VisualMode.CYBER -> theme.accent
+                        },
+                        labelColor = if (theme.mode == VisualMode.CYBER) Color(0xFF8AA1AE) else theme.inkMuted
                     ),
                     border = FilterChipDefaults.filterChipBorder(
                         enabled = true,

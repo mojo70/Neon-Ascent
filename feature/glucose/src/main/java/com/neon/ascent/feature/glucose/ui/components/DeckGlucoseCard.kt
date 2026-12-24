@@ -376,6 +376,7 @@ fun DeckGlucoseCard(
 
     val valueColor = glucoseZoneColor(presentation.valueZone, theme)
     val badgeColor = glucoseZoneColor(presentation.badgeZone, theme)
+    val mutedInk = glucoseMutedInk(theme)
 
     val containerBg = when (theme.mode) {
         VisualMode.STEVE, VisualMode.PILOT -> theme.surface
@@ -391,12 +392,13 @@ fun DeckGlucoseCard(
     }
 
     val displayValueColor = if (presentation.isMutedReading) {
-        valueColor.copy(alpha = 0.78f)
+        val mutedAlpha = if (theme.mode == VisualMode.STEVE) 0.88f else 0.78f
+        valueColor.copy(alpha = mutedAlpha)
     } else {
         valueColor
     }
 
-    val secondaryColor = if (presentation.isWarningSecondary) badgeColor else theme.inkMuted
+    val secondaryColor = if (presentation.isWarningSecondary) badgeColor else mutedInk
 
     Column(
         modifier = modifier
@@ -434,12 +436,12 @@ fun DeckGlucoseCard(
                             .background(badgeColor),
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    val sectionAnnotated = remember(presentation.sectionLabel, theme.ink, theme.inkMuted) {
+                    val sectionAnnotated = remember(presentation.sectionLabel, theme.ink, mutedInk) {
                         val separator = " · "
                         val sepIndex = presentation.sectionLabel.indexOf(separator)
                         if (sepIndex >= 0) {
                             buildAnnotatedString {
-                                withStyle(SpanStyle(color = theme.inkMuted)) {
+                                withStyle(SpanStyle(color = mutedInk)) {
                                     append(presentation.sectionLabel.substring(0, sepIndex + separator.length))
                                 }
                                 withStyle(SpanStyle(color = theme.ink)) {
@@ -448,7 +450,7 @@ fun DeckGlucoseCard(
                             }
                         } else {
                             buildAnnotatedString {
-                                withStyle(SpanStyle(color = theme.inkMuted)) {
+                                withStyle(SpanStyle(color = mutedInk)) {
                                     append(presentation.sectionLabel)
                                 }
                             }
@@ -506,7 +508,7 @@ fun DeckGlucoseCard(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = "mg/dL",
-                            color = theme.inkMuted,
+                            color = mutedInk,
                             fontSize = 10.sp,
                             fontFamily = FontFamily.Monospace,
                             modifier = Modifier.padding(top = 6.dp),
@@ -514,9 +516,9 @@ fun DeckGlucoseCard(
                     }
                 } else {
                     val emptyColor = when {
-                        presentation.isMutedReading -> theme.inkMuted
+                        presentation.isMutedReading -> mutedInk
                         presentation.badgeZone != GlucoseZone.NO_DATA -> badgeColor
-                        else -> theme.inkMuted
+                        else -> mutedInk
                     }
                     Text(
                         text = presentation.emptyHeadline ?: "No data",
@@ -548,7 +550,7 @@ fun DeckGlucoseCard(
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                         contentDescription = null,
-                        tint = theme.inkMuted,
+                        tint = mutedInk,
                         modifier = Modifier.size(16.dp),
                     )
                 }
@@ -573,6 +575,8 @@ private fun DeckGlucoseSubjectSwitchRow(
     onSelectSubject: (GlucoseSubject) -> Unit,
 ) {
     val theme = LocalNeonTheme.current
+    val mutedInk = glucoseMutedInk(theme)
+    val selectedTextColor = glucoseSelectedChipTextColor(theme)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -597,7 +601,7 @@ private fun DeckGlucoseSubjectSwitchRow(
             ) {
                 Text(
                     text = subject.resolvedDisplayName,
-                    color = if (isSelected) theme.accent else theme.inkMuted,
+                    color = if (isSelected) selectedTextColor else mutedInk,
                     fontSize = 10.sp,
                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                     fontFamily = FontFamily.Monospace,
@@ -616,8 +620,10 @@ private fun DeckStatusBadge(
     color: Color,
     fallbackSurface: Color,
 ) {
+    val theme = LocalNeonTheme.current
+    val tintAlpha = if (theme.mode == VisualMode.PILOT && color == theme.accent) 0.09f else 0.14f
     Surface(
-        color = color.copy(alpha = 0.14f).takeIf { color.alpha > 0f } ?: fallbackSurface,
+        color = color.copy(alpha = tintAlpha).takeIf { color.alpha > 0f } ?: fallbackSurface,
         shape = RoundedCornerShape(4.dp),
         border = BorderStroke(1.dp, color.copy(alpha = 0.45f)),
     ) {

@@ -66,6 +66,7 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        applyUrgentAlarmWindowFlags(intent)
         
         // Schedule periodic health sync
         HealthSyncWorker.schedulePeriodicSync(this)
@@ -169,10 +170,20 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        
+        applyUrgentAlarmWindowFlags(intent)
+
         val notificationTitle = intent.getStringExtra(NeuralBriefManager.EXTRA_NOTIFICATION_TITLE)
         val notificationMessage = intent.getStringExtra(NeuralBriefManager.EXTRA_NOTIFICATION_MESSAGE)
         val notificationTaskId = intent.getStringExtra(com.neon.ascent.feature.notifications.data.NeuralPingManager.EXTRA_TASK_ID)
         notificationViewModel.setPendingNotification(notificationTitle, notificationMessage, notificationTaskId)
+    }
+
+    private fun applyUrgentAlarmWindowFlags(launchIntent: android.content.Intent?) {
+        val isUrgentAlarm = launchIntent?.getBooleanExtra(
+            com.neon.ascent.follower.FollowerService.EXTRA_FROM_URGENT_ALARM,
+            false,
+        ) == true
+        setShowWhenLocked(isUrgentAlarm)
+        setTurnScreenOn(isUrgentAlarm)
     }
 }
