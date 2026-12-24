@@ -18,6 +18,7 @@ data class GlucoseSubjectSnapshot(
     val latestReading: GlucoseReading?,
     val isFollowerExpected: Boolean = false,
     val hasActiveAlarm: Boolean = false,
+    val rule: AlarmRule? = null,
 )
 
 /**
@@ -51,18 +52,20 @@ object GlucoseClauseResolver {
 
         // 1. Prefer SELF when a SELF follower or fresh SELF reading is present.
         val selfSnapshot = isolated.firstOrNull { snapshot ->
+            val effectiveRule = snapshot.rule ?: rule
             snapshot.subject.type == GlucoseSubjectType.SELF &&
-                isSelfPresent(snapshot, rule, nowMillis)
+                isSelfPresent(snapshot, effectiveRule, nowMillis)
         }
         if (selfSnapshot != null) {
-            return buildClause(selfSnapshot, rule, nowMillis)
+            return buildClause(selfSnapshot, selfSnapshot.rule ?: rule, nowMillis)
         }
 
         // 2. Otherwise pick a single OTHER subject: active alarm or most recent urgent reading.
         val otherCandidates = isolated
             .filter { it.subject.type == GlucoseSubjectType.OTHER }
             .mapNotNull { snapshot ->
-                val clause = buildClause(snapshot, rule, nowMillis) ?: return@mapNotNull null
+                val effectiveRule = snapshot.rule ?: rule
+                val clause = buildClause(snapshot, effectiveRule, nowMillis) ?: return@mapNotNull null
                 OtherCandidate(
                     snapshot = snapshot,
                     clause = clause,

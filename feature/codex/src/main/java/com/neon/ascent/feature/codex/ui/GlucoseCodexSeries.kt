@@ -1,5 +1,6 @@
 package com.neon.ascent.feature.codex.ui
 
+import com.neon.ascent.core.domain.glucose.GlucoseAccount
 import com.neon.ascent.core.domain.glucose.GlucoseDataSource
 import com.neon.ascent.core.domain.glucose.GlucoseReading
 import com.neon.ascent.core.domain.glucose.GlucoseSubject
@@ -70,6 +71,31 @@ private const val FUTURE_CLOCK_SKEW_MILLIS: Long = 5L * 60L * 1000L
 private const val MIN_Y_AXIS_PADDING_MG_DL: Double = 5.0
 private val GLUCOSE_SELECTION_DATE_FORMATTER: DateTimeFormatter =
     DateTimeFormatter.ofPattern("EEE, MMM d")
+
+/**
+ * Builds the canonical Codex glucose subject selector list fed by configured [accounts]
+ * while preserving any historical [archiveSubjects] that still have archived readings.
+ *
+ * Configured accounts take precedence for display names so renames in Settings immediately
+ * propagate to Codex without duplicating or mixing subjects.
+ */
+fun resolveCodexGlucoseSubjects(
+    accounts: List<GlucoseAccount>,
+    archiveSubjects: List<GlucoseSubject>,
+): List<GlucoseSubject> {
+    val byId = LinkedHashMap<String, GlucoseSubject>()
+    archiveSubjects.forEach { subject ->
+        byId[subject.id] = subject
+    }
+    accounts.sortedWith(GlucoseAccount.Comparator).forEach { account ->
+        val subject = account.toGlucoseSubject()
+        byId[subject.id] = subject
+    }
+    if (byId.isEmpty()) {
+        return listOf(GlucoseSubject.self())
+    }
+    return byId.values.sortedWith(GlucoseSubject.Comparator)
+}
 
 /**
  * Resolves the active Codex glucose subject from [subjects].

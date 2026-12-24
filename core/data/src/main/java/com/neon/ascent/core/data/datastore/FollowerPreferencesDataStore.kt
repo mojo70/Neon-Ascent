@@ -9,11 +9,15 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.neon.ascent.core.data.glucose.GlucoseAccountMigrationStateStore
 import com.neon.ascent.core.data.glucose.GlucoseSourceProvenanceStore
 import com.neon.ascent.core.data.glucose.GlucoseSubjectStore
 import com.neon.ascent.core.data.glucose.PersistedGlucoseSourceProvenance
 import com.neon.ascent.core.domain.alarm.AlarmRule
+import com.neon.ascent.core.domain.alarm.AlarmState
 import com.neon.ascent.core.domain.glucose.GlucoseAlarmPreferences
+import com.neon.ascent.core.domain.glucose.GlucoseAlarmSnoozeCodec
+import com.neon.ascent.core.domain.glucose.GlucoseAlarmSnoozeStore
 import com.neon.ascent.core.domain.glucose.GlucoseAlarmSounds
 import com.neon.ascent.core.domain.glucose.GlucoseDataSource
 import com.neon.ascent.core.domain.glucose.GlucoseSubject
@@ -22,6 +26,7 @@ import com.neon.ascent.core.domain.glucose.NightscoutFallbackPreferences
 import com.neon.ascent.core.domain.glucose.NightscoutFallbackSettings
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -39,9 +44,11 @@ private val Context.followerDataStore: DataStore<Preferences> by preferencesData
 class FollowerPreferencesDataStore @Inject constructor(
     @param:ApplicationContext private val context: Context,
 ) : GlucoseAlarmPreferences,
+    GlucoseAlarmSnoozeStore,
     NightscoutFallbackPreferences,
     GlucoseSourceProvenanceStore,
-    GlucoseSubjectStore {
+    GlucoseSubjectStore,
+    GlucoseAccountMigrationStateStore {
     private object Keys {
         val GLUCOSE_FOLLOWER_ENABLED = booleanPreferencesKey("glucose_follower_enabled")
         val HIGH_THRESHOLD = intPreferencesKey("alarm_high_threshold")
@@ -63,6 +70,9 @@ class FollowerPreferencesDataStore @Inject constructor(
         val ACTIVE_SUBJECT_ID = stringPreferencesKey("glucose_active_subject_id")
         val ACTIVE_SUBJECT_TYPE = stringPreferencesKey("glucose_active_subject_type")
         val ACTIVE_SUBJECT_DISPLAY_NAME = stringPreferencesKey("glucose_active_subject_display_name")
+        val LEGACY_SINGLE_ACCOUNT_MIGRATED =
+            booleanPreferencesKey("glucose_accounts_legacy_migrated")
+        val SNOOZED_ALARMS = stringPreferencesKey("glucose_snoozed_alarms")
     }
 
     private val dataStore = context.followerDataStore
@@ -243,6 +253,66 @@ class FollowerPreferencesDataStore @Inject constructor(
                 prefs[Keys.LAST_NIGHTSCOUT_READING_TIMESTAMP] = lastNightscoutReadingTimestamp
             } else {
                 prefs.remove(Keys.LAST_NIGHTSCOUT_READING_TIMESTAMP)
+            }
+        }
+    }
+
+    override suspend fun isLegacySingleAccountMigrated(): Boolean =
+        dataStore.data.map { prefs -> prefs[Keys.LEGACY_SINGLE_ACCOUNT_MIGRATED] ?: false }.first()
+
+    override suspend fun markLegacySingleAccountMigrated() {
+        dataStore.edit { prefs ->
+            prefs[Keys.LEGACY_SINGLE_ACCOUNT_MIGRATED] = true
+        }
+    }
+
+    override fun observeSnoozedAlarms(): Flow<Map<String, AlarmState.Snoozed>> =
+        dataStore.data.map { prefs ->
+            GlucoseAlarmSnoozeCodec.decode(prefs[Keys.SNOOZED_ALARMS])
+        }
+
+    override suspend fun recordSnooze(subjectId: String, snooze: AlarmState.Snoozed) {
+        val cleanId = subjectId.trim()
+        if (cleanId.isBlank()) return
+        dataStore.edit { prefs ->
+            val current = GlucoseAlarmSnoozeCodec.decode(prefs[Keys.SNOOZED_ALARMS]).toMutableMap()
+            current[cleanId] = snooze
+            val encoded = GlucoseAlarmSnoozeCodec.encode(current)
+            if (encoded.isBlank()) {
+                prefs.remove(Keys.SNOOZED_ALARMS)
+            } else {
+                prefs[Keys.SNOOZED_ALARMS] = encoded
+            }
+        }
+    }
+
+    override suspend fun clearSnooze(subjectId: String) {
+        val cleanId = subjectId.trim()
+        if (cleanId.isBlank()) return
+        dataStore.edit { prefs ->
+            val current = GlucoseAlarmSnoozeCodec.decode(prefs[Keys.SNOOZED_ALARMS]).toMutableMap()
+            if (current.remove(cleanId) != null) {
+                val encoded = GlucoseAlarmSnoozeCodec.encode(current)
+                if (encoded.isBlank()) {
+                    prefs.remove(Keys.SNOOZED_ALARMS)
+                } else {
+                    prefs[Keys.SNOOZED_ALARMS] = encoded
+                }
+            }
+        }
+    }
+
+    override suspend fun clearExpired(nowMillis: Long) {
+        dataStore.edit { prefs ->
+            val current = GlucoseAlarmSnoozeCodec.decode(prefs[Keys.SNOOZED_ALARMS])
+            val active = current.filterValues { it.until > nowMillis }
+            if (active.size != current.size) {
+                val encoded = GlucoseAlarmSnoozeCodec.encode(active)
+                if (encoded.isBlank()) {
+                    prefs.remove(Keys.SNOOZED_ALARMS)
+                } else {
+                    prefs[Keys.SNOOZED_ALARMS] = encoded
+                }
             }
         }
     }

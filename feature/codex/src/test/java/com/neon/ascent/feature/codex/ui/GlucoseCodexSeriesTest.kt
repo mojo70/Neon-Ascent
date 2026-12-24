@@ -1,5 +1,6 @@
 package com.neon.ascent.feature.codex.ui
 
+import com.neon.ascent.core.domain.glucose.GlucoseAccount
 import com.neon.ascent.core.domain.glucose.GlucoseDataSource
 import com.neon.ascent.core.domain.glucose.GlucoseReading
 import com.neon.ascent.core.domain.glucose.GlucoseSubject
@@ -299,5 +300,32 @@ class GlucoseCodexSeriesTest {
             "Alex · Tue, Dec 15: 220 mg/dL avg (210-230)",
             formatGlucosePointSelection(alexArchive.points.single(), alex)
         )
+    }
+
+    @Test
+    fun `resolveCodexGlucoseSubjects feeds selector from account list and updates display names`() {
+        val selfAccount = GlucoseAccount.self()
+        val mayaAccount = GlucoseAccount.other(
+            displayName = "Maya Updated",
+            id = "acct_maya",
+            subjectId = "other_maya"
+        )
+        val staleArchiveMaya = GlucoseSubject.other(displayName = "Maya Old", id = "other_maya")
+        val legacyArchivedAlex = GlucoseSubject.other(displayName = "Alex", id = "other_alex")
+
+        val resolved = resolveCodexGlucoseSubjects(
+            accounts = listOf(mayaAccount, selfAccount),
+            archiveSubjects = listOf(staleArchiveMaya, legacyArchivedAlex)
+        )
+
+        assertEquals(
+            listOf("You", "Alex", "Maya Updated"),
+            resolved.map { it.resolvedDisplayName }
+        )
+        assertEquals(
+            listOf("self", "other_alex", "other_maya"),
+            resolved.map { it.id }
+        )
+        assertEquals(listOf(GlucoseSubject.self()), resolveCodexGlucoseSubjects(emptyList(), emptyList()))
     }
 }

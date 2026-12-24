@@ -3,6 +3,8 @@ package com.neon.ascent.feature.glucose.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.neon.ascent.core.data.glucose.DexcomCredentialStore
+import com.neon.ascent.core.data.glucose.GlucoseAccountCredentialStore
+import com.neon.ascent.core.data.glucose.InMemoryGlucoseAccountCredentialStore
 import com.neon.ascent.core.data.glucose.NightscoutApiException
 import com.neon.ascent.core.data.glucose.NightscoutConfig
 import com.neon.ascent.core.data.glucose.NightscoutCredentialStore
@@ -11,7 +13,12 @@ import com.neon.ascent.core.domain.alarm.AlarmEngine
 import com.neon.ascent.core.domain.alarm.AlarmReason
 import com.neon.ascent.core.domain.alarm.AlarmRule
 import com.neon.ascent.core.domain.alarm.AlarmState
+import com.neon.ascent.core.domain.glucose.GlucoseAccount
+import com.neon.ascent.core.domain.glucose.GlucoseAccountCredentialStatus
+import com.neon.ascent.core.domain.glucose.GlucoseAccountRepository
+import com.neon.ascent.core.domain.glucose.GlucoseAccountValidationException
 import com.neon.ascent.core.domain.glucose.GlucoseAlarmPreferences
+import com.neon.ascent.core.domain.glucose.GlucoseAlarmSnoozeStore
 import com.neon.ascent.core.domain.glucose.GlucoseAlarmSounds
 import com.neon.ascent.core.domain.glucose.GlucoseDataSource
 import com.neon.ascent.core.domain.glucose.GlucoseFollowerController
@@ -20,11 +27,13 @@ import com.neon.ascent.core.domain.glucose.GlucoseRefreshFailureReason
 import com.neon.ascent.core.domain.glucose.GlucoseRefreshResult
 import com.neon.ascent.core.domain.glucose.GlucoseRepository
 import com.neon.ascent.core.domain.glucose.GlucoseSubject
+import com.neon.ascent.core.domain.glucose.GlucoseSubjectType
 import com.neon.ascent.core.domain.glucose.GlucoseSystemHealth
 import com.neon.ascent.core.domain.glucose.NightscoutFallbackFailureReason
 import com.neon.ascent.core.domain.glucose.NightscoutFallbackPreferences
 import com.neon.ascent.core.domain.glucose.NightscoutFallbackSettings
 import com.neon.ascent.core.domain.glucose.NightscoutFallbackStatus
+import com.neon.ascent.core.domain.glucose.ShareCredentials
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -69,6 +78,9 @@ class GlucoseViewModel internal constructor(
     private val nightscoutTester: suspend (NightscoutConfig) -> Result<List<GlucoseReading>> = {
         Result.failure(NightscoutApiException.InvalidUrlException("Nightscout tester not configured"))
     },
+    private val accountRepository: GlucoseAccountRepository = NoOpGlucoseAccountRepository,
+    private val accountCredentialStore: GlucoseAccountCredentialStore = InMemoryGlucoseAccountCredentialStore(),
+    private val snoozeStore: GlucoseAlarmSnoozeStore = NoOpGlucoseAlarmSnoozeStore,
 ) : ViewModel() {
 
     @Inject
@@ -80,6 +92,9 @@ class GlucoseViewModel internal constructor(
         nightscoutPreferences: NightscoutFallbackPreferences,
         nightscoutCredentialStore: NightscoutCredentialStore,
         nightscoutSource: NightscoutSource,
+        accountRepository: GlucoseAccountRepository,
+        accountCredentialStore: GlucoseAccountCredentialStore,
+        snoozeStore: GlucoseAlarmSnoozeStore,
     ) : this(
         glucoseRepository = glucoseRepository,
         followerController = followerController,
@@ -92,12 +107,15 @@ class GlucoseViewModel internal constructor(
         nightscoutPreferences = nightscoutPreferences,
         nightscoutCredentialStore = nightscoutCredentialStore,
         nightscoutTester = nightscoutSource::fetchLatest,
+        accountRepository = accountRepository,
+        accountCredentialStore = accountCredentialStore,
+        snoozeStore = snoozeStore,
     )
 
     private data class SyncState(
         val isRefreshing: Boolean = false,
-        val syncError: GlucoseError? = null,
-        val lastSyncMillis: Long? = null,
+        val syncErrorsBySubjectId: Map<String, GlucoseError> = emptyMap(),
+        val lastSyncMillisBySubjectId: Map<String, Long> = emptyMap(),
         val evaluationCounter: Long = 0L,
     )
 
@@ -118,6 +136,13 @@ class GlucoseViewModel internal constructor(
         val alarmSounds: GlucoseAlarmSounds,
         val pollingIntervalSeconds: Int,
         val systemHealth: GlucoseSystemHealth,
+        val snoozedAlarmsBySubjectId: Map<String, AlarmState.Snoozed>,
+    )
+
+    private data class AccountsUiAuxiliary(
+        val accounts: List<GlucoseAccountItemUi> = emptyList(),
+        val mutationError: String? = null,
+        val nightscoutTestState: NightscoutConnectionState = NightscoutConnectionState.Idle,
     )
 
     private data class AuxiliaryState(
@@ -127,18 +152,35 @@ class GlucoseViewModel internal constructor(
         val nightscout: NightscoutUiAuxiliary,
         val subject: SubjectUiAuxiliary,
         val settings: SettingsUiAuxiliary,
+        val accounts: AccountsUiAuxiliary,
     )
 
     private val alarmStateMutex = Mutex()
-    private var currentAlarmState: AlarmState = AlarmState.Idle
+    private val alarmStatesBySubjectId = mutableMapOf<String, AlarmState>()
     private val syncState = MutableStateFlow(SyncState())
     private val systemHealthState = MutableStateFlow(GlucoseSystemHealth())
     private val nightscoutConnectionState =
         MutableStateFlow<NightscoutConnectionState>(NightscoutConnectionState.Idle)
     private var nightscoutTestJob: Job? = null
+    private val accountCredentialVersion = MutableStateFlow(0L)
+    private val accountMutationErrorState = MutableStateFlow<String?>(null)
+    private val accountNightscoutTestState =
+        MutableStateFlow<NightscoutConnectionState>(NightscoutConnectionState.Idle)
+    private var accountNightscoutTestJob: Job? = null
+    private var hasExplicitSubjectSelection: Boolean = false
 
     init {
         refreshSystemHealth()
+        viewModelScope.launch {
+            accountRepository.ensureMigratedFromLegacySingleAccount()
+            val primary = GlucoseAccount.selectPrimary(accountRepository.getAccounts())
+            if (!hasExplicitSubjectSelection && primary != null) {
+                val current = glucoseRepository.observeActiveSubject().first()
+                if (current.id != primary.subjectId) {
+                    glucoseRepository.setActiveSubject(primary.toGlucoseSubject())
+                }
+            }
+        }
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -176,18 +218,47 @@ class GlucoseViewModel internal constructor(
         alarmPreferences.alarmSounds,
         alarmPreferences.pollingIntervalSeconds,
         systemHealthState,
-    ) { snoozeMinutes, alarmSounds, pollingIntervalSeconds, systemHealth ->
+        snoozeStore.observeSnoozedAlarms(),
+    ) { snoozeMinutes, alarmSounds, pollingIntervalSeconds, systemHealth, snoozedAlarms ->
         SettingsUiAuxiliary(
             snoozeMinutes = snoozeMinutes,
             alarmSounds = alarmSounds,
             pollingIntervalSeconds = pollingIntervalSeconds,
             systemHealth = systemHealth,
+            snoozedAlarmsBySubjectId = snoozedAlarms,
         )
     }
 
-    private val subjectAndSettingsFlow: Flow<Pair<SubjectUiAuxiliary, SettingsUiAuxiliary>> =
-        combine(subjectAuxiliaryFlow, settingsAuxiliaryFlow) { subjectAux, settingsAux ->
-            subjectAux to settingsAux
+    private val accountsAuxiliaryFlow: Flow<AccountsUiAuxiliary> = combine(
+        accountRepository.observeAccounts(),
+        glucoseRepository.accountPollStates,
+        accountCredentialVersion,
+        accountMutationErrorState,
+        accountNightscoutTestState,
+    ) { accounts, pollStates, _, mutationError, nsTestState ->
+        val items = accounts.map { account ->
+            val credStatus = accountRepository.getCredentialStatus(account.id)
+            val pollState = pollStates[account.id]
+            GlucoseAccountItemUi(
+                account = account,
+                hasShareCredentials = credStatus.hasShareCredentials,
+                shareUsername = credStatus.shareUsername,
+                hasNightscoutSecret = credStatus.hasNightscoutSecret,
+                lastSuccessfulPollMillis = pollState?.lastSuccessfulPollMillis,
+                activeSource = pollState?.activeSource,
+                nightscoutFallbackStatus = pollState?.fallbackStatus ?: NightscoutFallbackStatus.Idle,
+            )
+        }
+        AccountsUiAuxiliary(
+            accounts = items,
+            mutationError = mutationError,
+            nightscoutTestState = nsTestState,
+        )
+    }
+
+    private val subjectAndSettingsFlow: Flow<Triple<SubjectUiAuxiliary, SettingsUiAuxiliary, AccountsUiAuxiliary>> =
+        combine(subjectAuxiliaryFlow, settingsAuxiliaryFlow, accountsAuxiliaryFlow) { subjectAux, settingsAux, accountsAux ->
+            Triple(subjectAux, settingsAux, accountsAux)
         }
 
     private val auxiliaryFlow: Flow<AuxiliaryState> = combine(
@@ -196,7 +267,7 @@ class GlucoseViewModel internal constructor(
         glucoseRepository.activeSource,
         nightscoutAuxiliaryFlow,
         subjectAndSettingsFlow,
-    ) { sync, lastPoll, activeSource, nsAux, (subjectAux, settingsAux) ->
+    ) { sync, lastPoll, activeSource, nsAux, (subjectAux, settingsAux, accountsAux) ->
         AuxiliaryState(
             sync = sync,
             lastSuccessfulPoll = lastPoll,
@@ -204,6 +275,7 @@ class GlucoseViewModel internal constructor(
             nightscout = nsAux,
             subject = subjectAux,
             settings = settingsAux,
+            accounts = accountsAux,
         )
     }
 
@@ -214,37 +286,65 @@ class GlucoseViewModel internal constructor(
         evaluationTicker,
         auxiliaryFlow,
     ) { (latest, history), isFollowing, rule, _, aux ->
+        val activeSubjectId = aux.subject.activeSubject.id
+        val activeAccountItem = aux.accounts.accounts.firstOrNull {
+            it.account.subjectId == activeSubjectId
+        }
+        val effectiveRule = activeAccountItem?.account?.thresholds ?: rule
+        val effectiveIsFollowing = isFollowing && (activeAccountItem?.account?.enabled ?: true)
+
         val now = nowMillis()
+        val persistedSnooze = aux.settings.snoozedAlarmsBySubjectId[activeSubjectId]
+            ?.takeIf { it.until > now }
         val decision = alarmStateMutex.withLock {
+            val localState = alarmStatesBySubjectId[activeSubjectId] ?: AlarmState.Idle
+            val seedState = when {
+                persistedSnooze == null -> localState
+                localState is AlarmState.Snoozed && localState.until >= persistedSnooze.until -> localState
+                else -> persistedSnooze
+            }
             val evaluated = alarmEngine.evaluate(
                 latest = latest,
                 history = history,
-                rule = rule,
-                currentState = currentAlarmState,
+                rule = effectiveRule,
+                currentState = seedState,
                 now = now,
             )
-            currentAlarmState = evaluated.state
+            alarmStatesBySubjectId[activeSubjectId] = evaluated.state
             evaluated
         }
 
-        val hasCredentials = credentialStore.hasCredentials()
+        val legacyHasCredentials = credentialStore.hasCredentials()
+        val hasCredentials = if (activeAccountItem != null) {
+            activeAccountItem.hasShareCredentials || activeAccountItem.account.nightscout.isActive
+        } else {
+            legacyHasCredentials
+        }
+        val activeSyncError = aux.sync.syncErrorsBySubjectId[activeSubjectId]
         val effectiveError = if (!hasCredentials) {
             GlucoseError.CredentialsMissing
         } else {
-            aux.sync.syncError
+            activeSyncError
         }
 
-        val effectiveLastSuccessfulPoll = listOfNotNull(
-            aux.sync.lastSyncMillis,
-            aux.lastSuccessfulPoll,
-        ).maxOrNull()
+        val effectiveLastSuccessfulPoll = if (activeAccountItem != null) {
+            listOfNotNull(
+                aux.sync.lastSyncMillisBySubjectId[activeSubjectId],
+                activeAccountItem.lastSuccessfulPollMillis,
+            ).maxOrNull()
+        } else {
+            listOfNotNull(
+                aux.sync.lastSyncMillisBySubjectId[activeSubjectId],
+                aux.lastSuccessfulPoll,
+            ).maxOrNull()
+        }
 
         val lastUpdated = listOfNotNull(
             effectiveLastSuccessfulPoll,
             latest?.timestamp,
         ).maxOrNull()
 
-        val timeoutMillis = rule.noDataTimeoutMinutes.coerceAtLeast(1) * MILLIS_PER_MINUTE
+        val timeoutMillis = effectiveRule.noDataTimeoutMinutes.coerceAtLeast(1) * MILLIS_PER_MINUTE
         val isSensorDataMissingOrStale = latest == null || (now - latest.timestamp) > timeoutMillis
 
         val reliabilityStatus = when {
@@ -270,12 +370,23 @@ class GlucoseViewModel internal constructor(
         val nightscoutTokenReentryNeeded =
             nsAux.tokenReentryPending && nsAux.settings.isConfigured && !hasNightscoutSecret
 
+        val mergedSubjects = buildList {
+            val byId = LinkedHashMap<String, GlucoseSubject>()
+            aux.subject.knownSubjects.forEach { byId[it.id] = it }
+            aux.accounts.accounts.forEach { item ->
+                val subj = item.account.toGlucoseSubject()
+                byId[subj.id] = subj
+            }
+            byId.putIfAbsent(aux.subject.activeSubject.id, aux.subject.activeSubject)
+            addAll(byId.values.sortedWith(GlucoseSubject.Comparator))
+        }
+
         GlucoseUiState(
             latest = latest,
             history = history,
             alarmDecision = decision,
-            isFollowing = isFollowing,
-            rule = rule,
+            isFollowing = effectiveIsFollowing,
+            rule = effectiveRule,
             snoozeMinutes = aux.settings.snoozeMinutes,
             alarmSounds = aux.settings.alarmSounds,
             pollingIntervalSeconds = aux.settings.pollingIntervalSeconds,
@@ -286,15 +397,19 @@ class GlucoseViewModel internal constructor(
             lastUpdatedMillis = lastUpdated,
             lastSuccessfulPollMillis = effectiveLastSuccessfulPoll,
             hasCredentials = hasCredentials,
-            configuredUsername = if (hasCredentials) credentialStore.getUsername() else null,
+            configuredUsername = activeAccountItem?.shareUsername
+                ?: if (legacyHasCredentials) credentialStore.getUsername() else null,
             reliabilityStatus = reliabilityStatus,
             nightscoutSettings = nsAux.settings,
             hasNightscoutSecret = hasNightscoutSecret,
             nightscoutConnectionState = effectiveNightscoutConnectionState,
             nightscoutTokenReentryNeeded = nightscoutTokenReentryNeeded,
-            activeSource = aux.activeSource ?: latest?.source,
+            activeSource = activeAccountItem?.activeSource ?: aux.activeSource ?: latest?.source,
             activeSubject = aux.subject.activeSubject,
-            knownSubjects = aux.subject.knownSubjects,
+            knownSubjects = mergedSubjects,
+            accounts = aux.accounts.accounts,
+            accountMutationError = aux.accounts.mutationError,
+            accountNightscoutTestState = aux.accounts.nightscoutTestState,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -304,16 +419,36 @@ class GlucoseViewModel internal constructor(
 
     /** Enables persistent glucose monitoring and starts the background follower service. */
     fun startFollowing() {
-        if (!credentialStore.hasCredentials()) {
-            syncState.update {
-                it.copy(
-                    syncError = GlucoseError.CredentialsMissing,
-                    evaluationCounter = it.evaluationCounter + 1L,
-                )
-            }
-            return
-        }
         viewModelScope.launch {
+            val accounts = accountRepository.getAccounts()
+            val activeSubjectId = glucoseRepository.observeActiveSubject().first().id
+            if (accounts.isNotEmpty()) {
+                val hasStartableAccount = accounts.any { account ->
+                    account.enabled && (
+                        accountRepository.getCredentialStatus(account.id).hasShareCredentials ||
+                            account.nightscout.isActive
+                        )
+                }
+                if (!hasStartableAccount) {
+                    syncState.update { state ->
+                        state.copy(
+                            syncErrorsBySubjectId = state.syncErrorsBySubjectId +
+                                (activeSubjectId to GlucoseError.CredentialsMissing),
+                            evaluationCounter = state.evaluationCounter + 1L,
+                        )
+                    }
+                    return@launch
+                }
+            } else if (!credentialStore.hasCredentials()) {
+                syncState.update { state ->
+                    state.copy(
+                        syncErrorsBySubjectId = state.syncErrorsBySubjectId +
+                            (activeSubjectId to GlucoseError.CredentialsMissing),
+                        evaluationCounter = state.evaluationCounter + 1L,
+                    )
+                }
+                return@launch
+            }
             followerController.startFollowing()
         }
     }
@@ -330,50 +465,124 @@ class GlucoseViewModel internal constructor(
         if (syncState.value.isRefreshing) return
 
         viewModelScope.launch {
+            val activeSubjectId = glucoseRepository.observeActiveSubject().first().id
+            val accounts = accountRepository.getAccounts()
+
+            if (accounts.isNotEmpty()) {
+                val activeAccount = accounts.firstOrNull { it.subjectId == activeSubjectId }
+                if (activeAccount != null) {
+                    val canPollActive =
+                        accountRepository.getCredentialStatus(activeAccount.id).hasShareCredentials ||
+                            activeAccount.nightscout.isActive
+                    if (!canPollActive) {
+                        syncState.update { state ->
+                            state.copy(
+                                isRefreshing = false,
+                                syncErrorsBySubjectId = state.syncErrorsBySubjectId +
+                                    (activeSubjectId to GlucoseError.CredentialsMissing),
+                                evaluationCounter = state.evaluationCounter + 1L,
+                            )
+                        }
+                        return@launch
+                    }
+                }
+
+                syncState.update { state ->
+                    state.copy(
+                        isRefreshing = true,
+                        syncErrorsBySubjectId = state.syncErrorsBySubjectId - activeSubjectId,
+                    )
+                }
+
+                val resultsByAccountId = glucoseRepository.refreshAllEnabledAccounts()
+                val activeResult = when {
+                    activeAccount == null -> null
+                    activeAccount.id in resultsByAccountId -> resultsByAccountId[activeAccount.id]
+                    else -> glucoseRepository.refreshAccount(activeAccount)
+                }
+
+                if (activeResult != null) {
+                    applyRefreshResult(
+                        subjectId = activeSubjectId,
+                        result = activeResult,
+                        hasConfiguredCredentials = true,
+                    )
+                } else {
+                    syncState.update { state ->
+                        state.copy(
+                            isRefreshing = false,
+                            evaluationCounter = state.evaluationCounter + 1L,
+                        )
+                    }
+                }
+                return@launch
+            }
+
             if (!credentialStore.hasCredentials()) {
-                syncState.update {
-                    it.copy(
+                syncState.update { state ->
+                    state.copy(
                         isRefreshing = false,
-                        syncError = GlucoseError.CredentialsMissing,
-                        evaluationCounter = it.evaluationCounter + 1L,
+                        syncErrorsBySubjectId = state.syncErrorsBySubjectId +
+                            (activeSubjectId to GlucoseError.CredentialsMissing),
+                        evaluationCounter = state.evaluationCounter + 1L,
                     )
                 }
                 return@launch
             }
 
-            syncState.update { it.copy(isRefreshing = true, syncError = null) }
+            syncState.update { state ->
+                state.copy(
+                    isRefreshing = true,
+                    syncErrorsBySubjectId = state.syncErrorsBySubjectId - activeSubjectId,
+                )
+            }
 
-            when (val result = glucoseRepository.refresh()) {
-                is GlucoseRefreshResult.NewData -> {
-                    syncState.update {
-                        it.copy(
-                            isRefreshing = false,
-                            syncError = null,
-                            lastSyncMillis = result.polledAtMillis,
-                            evaluationCounter = it.evaluationCounter + 1L,
-                        )
-                    }
+            applyRefreshResult(
+                subjectId = activeSubjectId,
+                result = glucoseRepository.refresh(),
+                hasConfiguredCredentials = credentialStore.hasCredentials(),
+            )
+        }
+    }
+
+    private fun applyRefreshResult(
+        subjectId: String,
+        result: GlucoseRefreshResult,
+        hasConfiguredCredentials: Boolean,
+    ) {
+        when (result) {
+            is GlucoseRefreshResult.NewData -> {
+                syncState.update { state ->
+                    state.copy(
+                        isRefreshing = false,
+                        syncErrorsBySubjectId = state.syncErrorsBySubjectId - subjectId,
+                        lastSyncMillisBySubjectId = state.lastSyncMillisBySubjectId +
+                            (subjectId to result.polledAtMillis),
+                        evaluationCounter = state.evaluationCounter + 1L,
+                    )
                 }
+            }
 
-                is GlucoseRefreshResult.NoNewData -> {
-                    syncState.update {
-                        it.copy(
-                            isRefreshing = false,
-                            syncError = null,
-                            lastSyncMillis = result.polledAtMillis,
-                            evaluationCounter = it.evaluationCounter + 1L,
-                        )
-                    }
+            is GlucoseRefreshResult.NoNewData -> {
+                syncState.update { state ->
+                    state.copy(
+                        isRefreshing = false,
+                        syncErrorsBySubjectId = state.syncErrorsBySubjectId - subjectId,
+                        lastSyncMillisBySubjectId = state.lastSyncMillisBySubjectId +
+                            (subjectId to result.polledAtMillis),
+                        evaluationCounter = state.evaluationCounter + 1L,
+                    )
                 }
+            }
 
-                is GlucoseRefreshResult.RequestFailed -> {
-                    syncState.update {
-                        it.copy(
-                            isRefreshing = false,
-                            syncError = mapRefreshFailure(result),
-                            evaluationCounter = it.evaluationCounter + 1L,
-                        )
-                    }
+            is GlucoseRefreshResult.RequestFailed -> {
+                syncState.update { state ->
+                    state.copy(
+                        isRefreshing = false,
+                        syncErrorsBySubjectId = state.syncErrorsBySubjectId +
+                            (subjectId to mapRefreshFailure(result, hasConfiguredCredentials)),
+                        evaluationCounter = state.evaluationCounter + 1L,
+                    )
                 }
             }
         }
@@ -385,10 +594,11 @@ class GlucoseViewModel internal constructor(
         if (cleanUser.isBlank() || password.isBlank()) return
 
         credentialStore.save(cleanUser, password)
-        syncState.update {
-            it.copy(
-                syncError = null,
-                evaluationCounter = it.evaluationCounter + 1L,
+        val activeSubjectId = uiState.value.activeSubject.id
+        syncState.update { state ->
+            state.copy(
+                syncErrorsBySubjectId = state.syncErrorsBySubjectId - activeSubjectId,
+                evaluationCounter = state.evaluationCounter + 1L,
             )
         }
         refresh()
@@ -398,14 +608,16 @@ class GlucoseViewModel internal constructor(
     fun clearCredentials() {
         credentialStore.clear()
         viewModelScope.launch {
+            val activeSubjectId = glucoseRepository.observeActiveSubject().first().id
             followerController.stopFollowing()
-        }
-        syncState.update {
-            it.copy(
-                isRefreshing = false,
-                syncError = GlucoseError.CredentialsMissing,
-                evaluationCounter = it.evaluationCounter + 1L,
-            )
+            syncState.update { state ->
+                state.copy(
+                    isRefreshing = false,
+                    syncErrorsBySubjectId = state.syncErrorsBySubjectId +
+                        (activeSubjectId to GlucoseError.CredentialsMissing),
+                    evaluationCounter = state.evaluationCounter + 1L,
+                )
+            }
         }
     }
 
@@ -642,35 +854,48 @@ class GlucoseViewModel internal constructor(
         )
     }
 
-    /** Clears transient sync error banners (credential-missing banner remains until configured). */
+    /** Clears transient sync error banners for the active subject. */
     fun dismissError() {
-        syncState.update { it.copy(syncError = null) }
+        val activeSubjectId = uiState.value.activeSubject.id
+        syncState.update { state ->
+            state.copy(syncErrorsBySubjectId = state.syncErrorsBySubjectId - activeSubjectId)
+        }
     }
 
     /**
-     * Snoozes the currently active (or already snoozed) alarm for [minutes] minutes and forwards
-     * the snooze request to the background follower service.
+     * Snoozes the currently active (or already snoozed) alarm for the active subject for
+     * [minutes] minutes, persists the per-subject snooze for Brief/DECK consistency, and
+     * forwards the account-scoped snooze request to the background follower service.
      */
     fun snooze(minutes: Int = DEFAULT_SNOOZE_MINUTES) {
         val clampedMinutes = minutes.coerceAtLeast(1)
         viewModelScope.launch {
-            val snoozedReason = alarmStateMutex.withLock {
-                val reason = when (val state = currentAlarmState) {
+            val activeSubjectId = glucoseRepository.observeActiveSubject().first().id
+            val activeAccountId = accountRepository.getAccounts()
+                .firstOrNull { it.subjectId == activeSubjectId }
+                ?.id
+
+            val snoozedState = alarmStateMutex.withLock {
+                val reason = when (val state = alarmStatesBySubjectId[activeSubjectId] ?: AlarmState.Idle) {
                     is AlarmState.Active -> state.reason
                     is AlarmState.Snoozed -> state.previousReason
                     AlarmState.Idle -> null
                 } ?: return@withLock null
 
                 val until = nowMillis() + (clampedMinutes * MILLIS_PER_MINUTE)
-                currentAlarmState = AlarmState.Snoozed(
+                AlarmState.Snoozed(
                     until = until,
                     previousReason = reason,
-                )
-                reason
+                ).also { alarmStatesBySubjectId[activeSubjectId] = it }
             } ?: return@launch
 
+            snoozeStore.recordSnooze(activeSubjectId, snoozedState)
             syncState.update { it.copy(evaluationCounter = it.evaluationCounter + 1L) }
-            followerController.snoozeAlarm(minutes = clampedMinutes, reason = snoozedReason)
+            followerController.snoozeAlarm(
+                minutes = clampedMinutes,
+                reason = snoozedState.previousReason,
+                accountId = activeAccountId,
+            )
         }
     }
 
@@ -719,6 +944,7 @@ class GlucoseViewModel internal constructor(
 
     /** Switches active glucose monitoring to the primary app user ("You"). */
     fun selectSelfSubject() {
+        hasExplicitSubjectSelection = true
         viewModelScope.launch {
             glucoseRepository.setActiveSubject(GlucoseSubject.self())
         }
@@ -732,6 +958,7 @@ class GlucoseViewModel internal constructor(
     fun saveOtherSubject(displayName: String, existingSubjectId: String? = null) {
         val cleanName = displayName.trim()
         if (cleanName.isBlank()) return
+        hasExplicitSubjectSelection = true
         viewModelScope.launch {
             val subject = GlucoseSubject.other(displayName = cleanName, id = existingSubjectId)
             glucoseRepository.setActiveSubject(subject)
@@ -740,6 +967,7 @@ class GlucoseViewModel internal constructor(
 
     /** Switches active glucose monitoring to a previously recorded [GlucoseSubject]. */
     fun selectSubject(subject: GlucoseSubject) {
+        hasExplicitSubjectSelection = true
         viewModelScope.launch {
             glucoseRepository.setActiveSubject(subject)
         }
@@ -803,8 +1031,233 @@ class GlucoseViewModel internal constructor(
         followerController.openAlarmChannelSettings(isUrgentLow)
     }
 
-    private fun mapRefreshFailure(failure: GlucoseRefreshResult.RequestFailed): GlucoseError {
-        if (!credentialStore.hasCredentials()) {
+    /**
+     * Creates or updates a [GlucoseAccount] with its subject binding, per-account alarm thresholds,
+     * optional encrypted Dexcom Share credentials, and optional per-account Nightscout fallback.
+     */
+    fun saveGlucoseAccount(
+        accountId: String?,
+        subject: GlucoseSubjectType,
+        displayName: String?,
+        enabled: Boolean,
+        shareUsername: String?,
+        sharePassword: String?,
+        clearShareCredentials: Boolean = false,
+        thresholds: AlarmRule,
+        nightscoutSettings: NightscoutFallbackSettings,
+        nightscoutSecret: String?,
+        clearNightscoutSecret: Boolean = false,
+        onSuccess: () -> Unit = {},
+    ) {
+        val cleanName = displayName?.trim().orEmpty()
+        if (subject == GlucoseSubjectType.OTHER && cleanName.isBlank()) {
+            accountMutationErrorState.value = "Display name is required for someone else."
+            return
+        }
+
+        val cleanNsUrl = nightscoutSettings.baseUrl.trim()
+        if (cleanNsUrl.isNotBlank()) {
+            val urlError = NightscoutSource.validateBaseUrl(cleanNsUrl)
+            if (urlError != null) {
+                accountMutationErrorState.value = urlError
+                return
+            }
+        }
+
+        val cleanUsername = shareUsername?.trim().orEmpty()
+        val rawPassword = sharePassword.orEmpty()
+        if (cleanUsername.isBlank() != rawPassword.isBlank()) {
+            if (!clearShareCredentials && (cleanUsername.isNotBlank() || rawPassword.isNotBlank())) {
+                accountMutationErrorState.value =
+                    "Enter both Share username and password, or leave both blank to keep existing credentials."
+                return
+            }
+        }
+
+        val shareCredentials = if (!clearShareCredentials && cleanUsername.isNotBlank() && rawPassword.isNotBlank()) {
+            ShareCredentials(username = cleanUsername, password = rawPassword)
+        } else {
+            null
+        }
+
+        viewModelScope.launch {
+            val existing = accountId?.let { accountRepository.getAccount(it) }
+            val resolvedId = existing?.id ?: if (subject == GlucoseSubjectType.SELF) {
+                GlucoseSubject.SELF_SUBJECT_ID
+            } else {
+                GlucoseAccount.generateAccountId()
+            }
+
+            val normalizedThresholds = sanitizeRule(thresholds)
+            val normalizedNightscout = GlucoseAccount.normalizeNightscout(nightscoutSettings)
+            val candidate = if (subject == GlucoseSubjectType.SELF) {
+                GlucoseAccount.self(
+                    id = resolvedId,
+                    enabled = enabled,
+                    thresholds = normalizedThresholds,
+                    nightscout = normalizedNightscout,
+                    shareCredentialsReentryPending = existing?.shareCredentialsReentryPending ?: false,
+                    nightscoutTokenReentryPending = existing?.nightscoutTokenReentryPending ?: false,
+                    createdAt = existing?.createdAt ?: nowMillis(),
+                )
+            } else {
+                GlucoseAccount.other(
+                    displayName = cleanName,
+                    id = resolvedId,
+                    subjectId = existing?.takeIf { !it.isSelf }?.subjectId,
+                    enabled = enabled,
+                    thresholds = normalizedThresholds,
+                    nightscout = normalizedNightscout,
+                    shareCredentialsReentryPending = existing?.shareCredentialsReentryPending ?: false,
+                    nightscoutTokenReentryPending = existing?.nightscoutTokenReentryPending ?: false,
+                    createdAt = existing?.createdAt ?: nowMillis(),
+                )
+            }
+
+            val nsSecretArg = when {
+                clearNightscoutSecret || !normalizedNightscout.isConfigured -> ""
+                !nightscoutSecret.isNullOrBlank() -> nightscoutSecret.trim()
+                else -> null
+            }
+
+            val result = accountRepository.saveAccount(
+                account = candidate,
+                shareCredentials = shareCredentials,
+                nightscoutSecret = nsSecretArg,
+            )
+
+            result.fold(
+                onSuccess = { saved ->
+                    if (clearShareCredentials) {
+                        accountRepository.clearShareCredentials(saved.id)
+                    }
+                    glucoseRepository.clearFallbackStatusForAccount(saved.id)
+                    accountMutationErrorState.value = null
+                    accountNightscoutTestState.value = NightscoutConnectionState.Idle
+                    accountCredentialVersion.update { it + 1L }
+
+                    val allAccounts = accountRepository.getAccounts()
+                    if (allAccounts.size == 1 || existing?.subjectId == glucoseRepository.observeActiveSubject().first().id) {
+                        glucoseRepository.setActiveSubject(saved.toGlucoseSubject())
+                    }
+
+                    onSuccess()
+
+                    if (saved.enabled && accountRepository.getCredentialStatus(saved.id).hasShareCredentials) {
+                        glucoseRepository.refreshAccount(saved)
+                    }
+                },
+                onFailure = { err ->
+                    accountMutationErrorState.value = when (err) {
+                        is GlucoseAccountValidationException.DuplicateSelfAccount ->
+                            "Only one SELF (You) account can be configured."
+                        is GlucoseAccountValidationException.BlankOtherDisplayName ->
+                            "Display name is required for someone else."
+                        is GlucoseAccountValidationException.MaxAccountsReached ->
+                            "Maximum of ${err.limit} Share accounts reached."
+                        else -> err.message ?: "Unable to save Share account."
+                    }
+                },
+            )
+        }
+    }
+
+    /** Enables or disables independent polling for a configured [GlucoseAccount]. */
+    fun setGlucoseAccountEnabled(accountId: String, enabled: Boolean) {
+        viewModelScope.launch {
+            val result = accountRepository.setAccountEnabled(accountId, enabled)
+            result.onFailure { err ->
+                accountMutationErrorState.value = err.message ?: "Unable to update account state."
+            }
+        }
+    }
+
+    /** Deletes a configured [GlucoseAccount] and wipes its encrypted Share & Nightscout credentials. */
+    fun deleteGlucoseAccount(accountId: String) {
+        viewModelScope.launch {
+            val existing = accountRepository.getAccount(accountId)
+            accountRepository.deleteAccount(accountId)
+            glucoseRepository.clearFallbackStatusForAccount(accountId)
+            if (existing != null) {
+                alarmStateMutex.withLock {
+                    alarmStatesBySubjectId.remove(existing.subjectId)
+                }
+                snoozeStore.clearSnooze(existing.subjectId)
+                syncState.update { state ->
+                    state.copy(
+                        syncErrorsBySubjectId = state.syncErrorsBySubjectId - existing.subjectId,
+                        lastSyncMillisBySubjectId = state.lastSyncMillisBySubjectId - existing.subjectId,
+                    )
+                }
+            }
+            accountMutationErrorState.value = null
+            accountCredentialVersion.update { it + 1L }
+
+            val activeSubject = glucoseRepository.observeActiveSubject().first()
+            if (existing != null && activeSubject.id == existing.subjectId) {
+                val nextPrimary = accountRepository.getPrimaryAccount()
+                glucoseRepository.setActiveSubject(
+                    nextPrimary?.toGlucoseSubject() ?: GlucoseSubject.self()
+                )
+            }
+        }
+    }
+
+    /** Tests a candidate per-account Nightscout URL and optional API secret/token without saving. */
+    fun testAccountNightscoutConnection(
+        accountId: String?,
+        baseUrl: String,
+        apiSecretInput: String?,
+        clearSecret: Boolean = false,
+    ) {
+        val cleanUrl = baseUrl.trim()
+        val urlError = NightscoutSource.validateBaseUrl(cleanUrl)
+        if (urlError != null) {
+            accountNightscoutTestState.value = NightscoutConnectionState.InvalidUrl(urlError)
+            return
+        }
+
+        val effectiveSecret = when {
+            clearSecret -> null
+            !apiSecretInput.isNullOrBlank() -> apiSecretInput.trim()
+            !accountId.isNullOrBlank() -> accountCredentialStore.getNightscoutSecret(accountId)
+            else -> null
+        }
+
+        accountNightscoutTestJob?.cancel()
+        accountNightscoutTestJob = viewModelScope.launch {
+            accountNightscoutTestState.value = NightscoutConnectionState.Testing
+            val result = nightscoutTester(
+                NightscoutConfig(
+                    baseUrl = cleanUrl,
+                    apiSecret = effectiveSecret,
+                ),
+            )
+            accountNightscoutTestState.value = result.fold(
+                onSuccess = { readings ->
+                    NightscoutConnectionState.Reachable(readingCount = readings.size)
+                },
+                onFailure = { error -> mapNightscoutError(error) },
+            )
+        }
+    }
+
+    /** Clears transient account Nightscout test status when closing or resetting the editor. */
+    fun resetAccountNightscoutTestState() {
+        accountNightscoutTestJob?.cancel()
+        accountNightscoutTestState.value = NightscoutConnectionState.Idle
+    }
+
+    /** Dismisses any account add/edit validation error message. */
+    fun dismissAccountMutationError() {
+        accountMutationErrorState.value = null
+    }
+
+    private fun mapRefreshFailure(
+        failure: GlucoseRefreshResult.RequestFailed,
+        hasConfiguredCredentials: Boolean,
+    ): GlucoseError {
+        if (!hasConfiguredCredentials) {
             return GlucoseError.CredentialsMissing
         }
         return when (failure.reason) {
@@ -859,6 +1312,45 @@ class GlucoseViewModel internal constructor(
             override fun getApiSecret(): String? = null
             override fun clear() = Unit
         }
+
+        private val NoOpGlucoseAccountRepository = object : GlucoseAccountRepository {
+            override fun observeAccounts(): Flow<List<GlucoseAccount>> = flowOf(emptyList())
+            override suspend fun getAccounts(): List<GlucoseAccount> = emptyList()
+            override suspend fun getAccount(accountId: String): GlucoseAccount? = null
+            override suspend fun getAccountBySubjectId(subjectId: String): GlucoseAccount? = null
+            override suspend fun getSelfAccount(): GlucoseAccount? = null
+            override suspend fun getPrimaryAccount(): GlucoseAccount? = null
+            override suspend fun saveAccount(
+                account: GlucoseAccount,
+                shareCredentials: ShareCredentials?,
+                nightscoutSecret: String?,
+            ): Result<GlucoseAccount> = Result.success(account)
+
+            override suspend fun setAccountEnabled(
+                accountId: String,
+                enabled: Boolean,
+            ): Result<GlucoseAccount> =
+                Result.failure(GlucoseAccountValidationException.AccountNotFound(accountId))
+
+            override suspend fun deleteAccount(accountId: String) = Unit
+            override suspend fun replaceAllAccounts(
+                accounts: List<GlucoseAccount>,
+            ): Result<List<GlucoseAccount>> = Result.success(accounts)
+
+            override fun getCredentialStatus(accountId: String): GlucoseAccountCredentialStatus =
+                GlucoseAccountCredentialStatus(accountId = accountId, hasShareCredentials = false)
+
+            override suspend fun saveShareCredentials(
+                accountId: String,
+                credentials: ShareCredentials,
+            ) = Unit
+
+            override suspend fun clearShareCredentials(accountId: String) = Unit
+            override suspend fun saveNightscoutSecret(accountId: String, secret: String) = Unit
+            override suspend fun clearNightscoutSecret(accountId: String) = Unit
+        }
+
+        private val NoOpGlucoseAlarmSnoozeStore = object : GlucoseAlarmSnoozeStore {}
 
         private fun defaultEvaluationTicker(): Flow<Unit> = flow {
             emit(Unit)

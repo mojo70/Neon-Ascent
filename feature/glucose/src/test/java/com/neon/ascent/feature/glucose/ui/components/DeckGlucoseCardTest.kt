@@ -2,10 +2,12 @@ package com.neon.ascent.feature.glucose.ui.components
 
 import com.neon.ascent.core.common.NeonThemeData
 import com.neon.ascent.core.domain.alarm.AlarmRule
+import com.neon.ascent.core.domain.glucose.GlucoseAccount
 import com.neon.ascent.core.domain.glucose.GlucoseDataSource
 import com.neon.ascent.core.domain.glucose.GlucoseReading
 import com.neon.ascent.core.domain.glucose.GlucoseSubject
 import com.neon.ascent.core.domain.glucose.Trend
+import com.neon.ascent.feature.glucose.ui.GlucoseAccountItemUi
 import com.neon.ascent.feature.glucose.ui.GlucoseReliabilityStatus
 import com.neon.ascent.feature.glucose.ui.GlucoseUiState
 import org.junit.Assert.assertEquals
@@ -383,5 +385,38 @@ class DeckGlucoseCardTest {
         assertEquals("URGENT LOW", urgentLowRapid.badgeLabel)
         assertEquals(GlucoseZone.OUT_OF_RANGE, urgentLowRapid.valueZone)
         assertEquals(GlucoseZone.OUT_OF_RANGE, urgentLowRapid.badgeZone)
+    }
+
+    @Test
+    fun resolveDeckGlucosePresentation_withConfiguredAccountsAlwaysShowsYouOrDisplayNameAndSwitchableOrder() {
+        val self = GlucoseAccount.self()
+        val maya = GlucoseAccount.other(displayName = "Maya", id = "acct_maya")
+        val alex = GlucoseAccount.other(displayName = "Alex", id = "acct_alex")
+
+        // Single configured SELF account explicitly labels "GLUCOSE · You"
+        val singleSelfAccount = GlucoseUiState(
+            latest = GlucoseReading(value = 115, timestamp = now - 60_000L, trend = Trend.Flat),
+            isFollowing = true,
+            rule = defaultRule,
+            isLoading = false,
+            activeSubject = self.toGlucoseSubject(),
+            knownSubjects = listOf(self.toGlucoseSubject()),
+            accounts = listOf(GlucoseAccountItemUi(account = self, hasShareCredentials = true)),
+        )
+        assertEquals("GLUCOSE · You", resolveDeckGlucosePresentation(singleSelfAccount, now).sectionLabel)
+        assertEquals(listOf(self.toGlucoseSubject()), resolveDeckSwitchableSubjects(singleSelfAccount))
+
+        // Multiple accounts produce canonical SELF-first switchable subject list
+        val multiAccountState = singleSelfAccount.copy(
+            accounts = listOf(
+                GlucoseAccountItemUi(account = maya, hasShareCredentials = true),
+                GlucoseAccountItemUi(account = self, hasShareCredentials = true),
+                GlucoseAccountItemUi(account = alex, hasShareCredentials = true),
+            ),
+        )
+        assertEquals(
+            listOf("You", "Alex", "Maya"),
+            resolveDeckSwitchableSubjects(multiAccountState).map { it.resolvedDisplayName },
+        )
     }
 }

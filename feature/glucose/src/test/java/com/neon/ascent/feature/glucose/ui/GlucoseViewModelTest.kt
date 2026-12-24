@@ -768,7 +768,11 @@ class GlucoseViewModelTest {
             followingFlow.value = false
         }
 
-        override suspend fun snoozeAlarm(minutes: Int, reason: AlarmReason?) {
+        override suspend fun snoozeAlarm(
+            minutes: Int,
+            reason: AlarmReason?,
+            accountId: String?,
+        ) {
             lastSnoozeRequest = minutes to reason
         }
 

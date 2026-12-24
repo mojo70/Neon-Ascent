@@ -363,7 +363,11 @@ class GlucoseViewModelNightscoutTest {
         override val isFollowing: Flow<Boolean> = MutableStateFlow(false)
         override suspend fun startFollowing() = Unit
         override suspend fun stopFollowing() = Unit
-        override suspend fun snoozeAlarm(minutes: Int, reason: AlarmReason?) = Unit
+        override suspend fun snoozeAlarm(
+            minutes: Int,
+            reason: AlarmReason?,
+            accountId: String?,
+        ) = Unit
         override suspend fun triggerTestAlarm(reason: AlarmReason) = Unit
     }
 

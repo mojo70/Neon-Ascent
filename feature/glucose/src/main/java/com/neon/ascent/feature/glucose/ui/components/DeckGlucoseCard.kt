@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,10 +15,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -51,11 +54,13 @@ import com.neon.ascent.core.common.LocalNeonTheme
 import com.neon.ascent.core.common.NeonThemeData
 import com.neon.ascent.core.common.VisualMode
 import com.neon.ascent.core.domain.alarm.AlarmRule
+import com.neon.ascent.core.domain.glucose.GlucoseAccount
 import com.neon.ascent.core.domain.glucose.GlucoseDataSource
 import com.neon.ascent.core.domain.glucose.GlucoseReading
 import com.neon.ascent.core.domain.glucose.GlucoseSubject
 import com.neon.ascent.core.domain.glucose.GlucoseSubjectType
 import com.neon.ascent.core.domain.glucose.Trend
+import com.neon.ascent.feature.glucose.ui.GlucoseAccountItemUi
 import com.neon.ascent.feature.glucose.ui.GlucoseReliabilityStatus
 import com.neon.ascent.feature.glucose.ui.GlucoseUiState
 import com.neon.ascent.feature.glucose.ui.GlucoseViewModel
@@ -81,20 +86,46 @@ internal data class DeckGlucosePresentation(
 
 /**
  * Resolves the section label for the DECK glucose section.
- * Shows `"GLUCOSE · You"` or `"GLUCOSE · <Name>"` whenever more than one subject exists
- * (or when following an [GlucoseSubjectType.OTHER] subject), and `"GLUCOSE"` when only
- * a single `SELF` subject exists.
+ * Shows `"GLUCOSE · You"` or `"GLUCOSE · <Name>"` whenever configured Share account(s) exist,
+ * more than one subject exists, or an [GlucoseSubjectType.OTHER] subject is active; falls back
+ * to `"GLUCOSE"` only for the legacy single-SELF state without configured account records.
  */
 internal fun resolveDeckGlucoseSectionLabel(
     activeSubject: GlucoseSubject,
     knownSubjects: List<GlucoseSubject>,
+    accounts: List<GlucoseAccountItemUi> = emptyList(),
 ): String {
-    val showSubject = knownSubjects.size > 1 || activeSubject.type == GlucoseSubjectType.OTHER
+    val showSubject = accounts.isNotEmpty() ||
+        knownSubjects.size > 1 ||
+        activeSubject.type == GlucoseSubjectType.OTHER
     return if (showSubject) {
         "GLUCOSE · ${activeSubject.resolvedDisplayName}"
     } else {
         "GLUCOSE"
     }
+}
+
+/**
+ * Resolves the ordered list of selectable subjects for the compact DECK switcher.
+ * Fed by configured [GlucoseAccount]s when present (with SELF first), falling back to
+ * [GlucoseUiState.knownSubjects] for legacy single-account installations.
+ */
+internal fun resolveDeckSwitchableSubjects(uiState: GlucoseUiState): List<GlucoseSubject> {
+    val byId = LinkedHashMap<String, GlucoseSubject>()
+    if (uiState.accounts.isNotEmpty()) {
+        uiState.accounts
+            .map { it.account }
+            .sortedWith(GlucoseAccount.Comparator)
+            .forEach { account ->
+                val subject = account.toGlucoseSubject()
+                byId[subject.id] = subject
+            }
+        byId.putIfAbsent(uiState.activeSubject.id, uiState.activeSubject)
+    } else {
+        uiState.knownSubjects.forEach { byId[it.id] = it }
+        byId.putIfAbsent(uiState.activeSubject.id, uiState.activeSubject)
+    }
+    return byId.values.sortedWith(GlucoseSubject.Comparator)
 }
 
 /**
@@ -108,8 +139,10 @@ internal fun resolveDeckGlucosePresentation(
     val sectionLabel = resolveDeckGlucoseSectionLabel(
         activeSubject = uiState.activeSubject,
         knownSubjects = uiState.knownSubjects,
+        accounts = uiState.accounts,
     )
-    val showSubjectInSpeech = uiState.knownSubjects.size > 1 ||
+    val showSubjectInSpeech = uiState.accounts.isNotEmpty() ||
+        uiState.knownSubjects.size > 1 ||
         uiState.activeSubject.type == GlucoseSubjectType.OTHER
     val spokenPrefix = if (showSubjectInSpeech) {
         "Glucose (${uiState.activeSubject.resolvedDisplayName})"
@@ -313,6 +346,7 @@ fun DeckGlucoseSection(
         uiState = uiState,
         nowMillis = nowMillis,
         onClick = onClick,
+        onSelectSubject = viewModel::selectSubject,
         modifier = modifier,
         shape = shape,
     )
@@ -320,7 +354,8 @@ fun DeckGlucoseSection(
 
 /**
  * Stateless compact DECK card showing current glucose value, trend arrow, relative age,
- * threshold color coding, and clear "No data" / "Not following" states across CYBER, STEVE, and PILOT modes.
+ * threshold color coding, clear "No data" / "Not following" states, and a compact subject
+ * switcher when multiple accounts exist across CYBER, STEVE, and PILOT modes.
  */
 @Composable
 fun DeckGlucoseCard(
@@ -329,10 +364,14 @@ fun DeckGlucoseCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     shape: Shape = RoundedCornerShape(10.dp),
+    onSelectSubject: (GlucoseSubject) -> Unit = {},
 ) {
     val theme = LocalNeonTheme.current
     val presentation = remember(uiState, nowMillis) {
         resolveDeckGlucosePresentation(uiState, nowMillis)
+    }
+    val switchableSubjects = remember(uiState.accounts, uiState.knownSubjects, uiState.activeSubject) {
+        resolveDeckSwitchableSubjects(uiState)
     }
 
     val valueColor = glucoseZoneColor(presentation.valueZone, theme)
@@ -364,149 +403,207 @@ fun DeckGlucoseCard(
             .fillMaxWidth()
             .clip(shape)
             .background(containerBg, shape)
-            .border(1.dp, borderColor, shape)
-            .clickable(
-                role = Role.Button,
-                onClickLabel = "Open Glucose Monitor",
-                onClick = onClick,
-            )
-            .semantics(mergeDescendants = true) {
-                contentDescription = presentation.accessibilitySummary
-            }
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .border(1.dp, borderColor, shape),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = "Open Glucose Monitor",
+                    onClick = onClick,
+                )
+                .semantics(mergeDescendants = true) {
+                    contentDescription = presentation.accessibilitySummary
+                }
+                .padding(horizontal = 12.dp, vertical = 10.dp),
         ) {
             Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.weight(1f),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(badgeColor),
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                val sectionAnnotated = remember(presentation.sectionLabel, theme.ink, theme.inkMuted) {
-                    val separator = " · "
-                    val sepIndex = presentation.sectionLabel.indexOf(separator)
-                    if (sepIndex >= 0) {
-                        buildAnnotatedString {
-                            withStyle(SpanStyle(color = theme.inkMuted)) {
-                                append(presentation.sectionLabel.substring(0, sepIndex + separator.length))
-                            }
-                            withStyle(SpanStyle(color = theme.ink)) {
-                                append(presentation.sectionLabel.substring(sepIndex + separator.length))
-                            }
-                        }
-                    } else {
-                        buildAnnotatedString {
-                            withStyle(SpanStyle(color = theme.inkMuted)) {
-                                append(presentation.sectionLabel)
-                            }
-                        }
-                    }
-                }
-                Text(
-                    text = sectionAnnotated,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace,
-                    letterSpacing = 1.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-
-            Spacer(modifier = Modifier.width(8.dp))
-
-            DeckStatusBadge(
-                text = presentation.badgeLabel,
-                color = badgeColor,
-                fallbackSurface = theme.surfaceRaised,
-            )
-        }
-
-        Spacer(modifier = Modifier.height(6.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.Bottom,
-        ) {
-            if (presentation.valueText != null) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f),
                 ) {
-                    Text(
-                        text = presentation.valueText,
-                        color = displayValueColor,
-                        fontSize = 26.sp,
-                        lineHeight = 28.sp,
-                        fontWeight = FontWeight.Black,
-                        fontFamily = FontFamily.Monospace,
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(badgeColor),
                     )
-                    if (presentation.trendArrow.isNotEmpty()) {
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = presentation.trendArrow,
-                            color = displayValueColor,
-                            fontSize = 22.sp,
-                            lineHeight = 24.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
                     Spacer(modifier = Modifier.width(6.dp))
+                    val sectionAnnotated = remember(presentation.sectionLabel, theme.ink, theme.inkMuted) {
+                        val separator = " · "
+                        val sepIndex = presentation.sectionLabel.indexOf(separator)
+                        if (sepIndex >= 0) {
+                            buildAnnotatedString {
+                                withStyle(SpanStyle(color = theme.inkMuted)) {
+                                    append(presentation.sectionLabel.substring(0, sepIndex + separator.length))
+                                }
+                                withStyle(SpanStyle(color = theme.ink)) {
+                                    append(presentation.sectionLabel.substring(sepIndex + separator.length))
+                                }
+                            }
+                        } else {
+                            buildAnnotatedString {
+                                withStyle(SpanStyle(color = theme.inkMuted)) {
+                                    append(presentation.sectionLabel)
+                                }
+                            }
+                        }
+                    }
                     Text(
-                        text = "mg/dL",
-                        color = theme.inkMuted,
+                        text = sectionAnnotated,
                         fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace,
-                        modifier = Modifier.padding(top = 6.dp),
+                        letterSpacing = 1.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-            } else {
-                val emptyColor = when {
-                    presentation.isMutedReading -> theme.inkMuted
-                    presentation.badgeZone != GlucoseZone.NO_DATA -> badgeColor
-                    else -> theme.inkMuted
-                }
-                Text(
-                    text = presentation.emptyHeadline ?: "No data",
-                    color = emptyColor,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+
+                Spacer(modifier = Modifier.width(8.dp))
+
+                DeckStatusBadge(
+                    text = presentation.badgeLabel,
+                    color = badgeColor,
+                    fallbackSurface = theme.surfaceRaised,
                 )
             }
 
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(bottom = 2.dp),
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                if (presentation.valueText != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = presentation.valueText,
+                            color = displayValueColor,
+                            fontSize = 26.sp,
+                            lineHeight = 28.sp,
+                            fontWeight = FontWeight.Black,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                        if (presentation.trendArrow.isNotEmpty()) {
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = presentation.trendArrow,
+                                color = displayValueColor,
+                                fontSize = 22.sp,
+                                lineHeight = 24.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "mg/dL",
+                            color = theme.inkMuted,
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier.padding(top = 6.dp),
+                        )
+                    }
+                } else {
+                    val emptyColor = when {
+                        presentation.isMutedReading -> theme.inkMuted
+                        presentation.badgeZone != GlucoseZone.NO_DATA -> badgeColor
+                        else -> theme.inkMuted
+                    }
+                    Text(
+                        text = presentation.emptyHeadline ?: "No data",
+                        color = emptyColor,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(8.dp))
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(bottom = 2.dp),
+                ) {
+                    Text(
+                        text = presentation.secondaryText,
+                        color = secondaryColor,
+                        fontSize = 11.sp,
+                        fontWeight = if (presentation.isWarningSecondary) FontWeight.SemiBold else FontWeight.Normal,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(modifier = Modifier.width(2.dp))
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = theme.inkMuted,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        }
+
+        if (switchableSubjects.size > 1) {
+            HorizontalDivider(color = theme.hairline.copy(alpha = 0.7f))
+            DeckGlucoseSubjectSwitchRow(
+                subjects = switchableSubjects,
+                activeSubject = uiState.activeSubject,
+                onSelectSubject = onSelectSubject,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DeckGlucoseSubjectSwitchRow(
+    subjects: List<GlucoseSubject>,
+    activeSubject: GlucoseSubject,
+    onSelectSubject: (GlucoseSubject) -> Unit,
+) {
+    val theme = LocalNeonTheme.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        subjects.forEach { subject ->
+            val isSelected = subject.id == activeSubject.id
+            Surface(
+                onClick = { onSelectSubject(subject) },
+                color = if (isSelected) theme.accent.copy(alpha = 0.16f) else Color.Transparent,
+                shape = RoundedCornerShape(6.dp),
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (isSelected) theme.accent else theme.hairline,
+                ),
+                modifier = Modifier.semantics {
+                    contentDescription = "Switch DECK glucose subject to ${subject.resolvedDisplayName}"
+                },
             ) {
                 Text(
-                    text = presentation.secondaryText,
-                    color = secondaryColor,
-                    fontSize = 11.sp,
-                    fontWeight = if (presentation.isWarningSecondary) FontWeight.SemiBold else FontWeight.Normal,
+                    text = subject.resolvedDisplayName,
+                    color = if (isSelected) theme.accent else theme.inkMuted,
+                    fontSize = 10.sp,
+                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                     fontFamily = FontFamily.Monospace,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(modifier = Modifier.width(2.dp))
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                    contentDescription = null,
-                    tint = theme.inkMuted,
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                 )
             }
         }
@@ -689,6 +786,79 @@ private fun DeckGlucosePilotPreview() {
                     isFollowing = true,
                     rule = AlarmRule(),
                     isLoading = false,
+                ),
+                nowMillis = now,
+                onClick = {},
+            )
+        }
+    }
+}
+
+@Preview(name = "DECK Glucose — Multi-Account (Steve)")
+@Composable
+private fun DeckGlucoseMultiAccountStevePreview() {
+    val now = 1_700_000_000_000L
+    val self = GlucoseAccount.self()
+    val maya = GlucoseAccount.other(displayName = "Maya", id = "acct_maya")
+    CompositionLocalProvider(LocalNeonTheme provides NeonThemeData.steve()) {
+        Box(
+            modifier = Modifier
+                .background(NeonThemeData.steve().canvas)
+                .padding(12.dp),
+        ) {
+            DeckGlucoseCard(
+                uiState = GlucoseUiState(
+                    latest = GlucoseReading(
+                        value = 118,
+                        timestamp = now - 2 * 60_000L,
+                        trend = Trend.Flat,
+                    ),
+                    isFollowing = true,
+                    rule = AlarmRule(),
+                    isLoading = false,
+                    activeSubject = self.toGlucoseSubject(),
+                    knownSubjects = listOf(self.toGlucoseSubject(), maya.toGlucoseSubject()),
+                    accounts = listOf(
+                        GlucoseAccountItemUi(account = self, hasShareCredentials = true),
+                        GlucoseAccountItemUi(account = maya, hasShareCredentials = true),
+                    ),
+                ),
+                nowMillis = now,
+                onClick = {},
+            )
+        }
+    }
+}
+
+@Preview(name = "DECK Glucose — Multi-Account (Pilot)")
+@Composable
+private fun DeckGlucoseMultiAccountPilotPreview() {
+    val now = 1_700_000_000_000L
+    val self = GlucoseAccount.self()
+    val maya = GlucoseAccount.other(displayName = "Maya", id = "acct_maya")
+    CompositionLocalProvider(LocalNeonTheme provides NeonThemeData.pilot()) {
+        Box(
+            modifier = Modifier
+                .background(NeonThemeData.pilot().canvas)
+                .padding(12.dp),
+        ) {
+            DeckGlucoseCard(
+                uiState = GlucoseUiState(
+                    latest = GlucoseReading(
+                        value = 188,
+                        timestamp = now - 4 * 60_000L,
+                        trend = Trend.FortyFiveUp,
+                        subjectId = maya.subjectId,
+                    ),
+                    isFollowing = true,
+                    rule = AlarmRule(),
+                    isLoading = false,
+                    activeSubject = maya.toGlucoseSubject(),
+                    knownSubjects = listOf(self.toGlucoseSubject(), maya.toGlucoseSubject()),
+                    accounts = listOf(
+                        GlucoseAccountItemUi(account = self, hasShareCredentials = true),
+                        GlucoseAccountItemUi(account = maya, hasShareCredentials = true),
+                    ),
                 ),
                 nowMillis = now,
                 onClick = {},

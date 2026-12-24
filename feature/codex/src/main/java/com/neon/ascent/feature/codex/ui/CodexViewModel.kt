@@ -16,6 +16,7 @@ import com.neon.ascent.core.data.repository.RitesRepository
 import com.neon.ascent.core.domain.codex.models.BiomarkerKeys
 import com.neon.ascent.core.domain.codex.models.BiomarkerSample
 import com.neon.ascent.core.domain.codex.models.BiomarkerStatus
+import com.neon.ascent.core.domain.glucose.GlucoseAccountRepository
 import com.neon.ascent.core.domain.glucose.GlucoseRepository
 import com.neon.ascent.core.domain.glucose.GlucoseSubject
 import com.neon.ascent.core.domain.repository.BiomarkerRepository
@@ -406,6 +407,7 @@ class CodexViewModel @Inject constructor(
     private val biohackingProtocolRepository: BiohackingProtocolRepository,
     private val labsFocusRepository: LabsFocusRepository,
     private val glucoseRepository: GlucoseRepository,
+    private val glucoseAccountRepository: GlucoseAccountRepository,
     @ApplicationContext private val context: Context
 ) : ViewModel() {
 
@@ -442,8 +444,15 @@ class CodexViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            glucoseRepository.observeSubjects().collect { observedSubjects ->
-                val subjects = observedSubjects.ifEmpty { listOf(GlucoseSubject.self()) }
+            combine(
+                glucoseAccountRepository.observeAccounts(),
+                glucoseRepository.observeSubjects()
+            ) { accounts, observedSubjects ->
+                resolveCodexGlucoseSubjects(
+                    accounts = accounts,
+                    archiveSubjects = observedSubjects
+                )
+            }.collect { subjects ->
                 val previousSelection = _uiState.value.selectedGlucoseSubjectId
                 val desiredSelection = if (hasExplicitGlucoseSubjectSelection) {
                     previousSelection

@@ -67,9 +67,9 @@ Rules:
 
 ## Backup & P2P
 
-Include the account list (subject, display name, enabled flag, thresholds, Nightscout URL/enabled) in the next payload version.
+Include the account list (subject, display name, enabled flag, thresholds, Nightscout URL/enabled) in payload **v19** (`glucoseAccounts`).
 
-Credentials: document whether they are encrypted in the backup or require re-entry after restore. Single restore path.
+Credentials policy (locked): raw Dexcom Share passwords and Nightscout API secrets/tokens are **excluded** from backup and P2P QR payloads and require re-entry after restore. On fresh restore, restored accounts set `shareCredentialsReentryPending` (and `nightscoutTokenReentryPending` when a Nightscout URL is present); on `REPLACE` restore, credentials for removed local accounts are wiped. Both file restore and P2P migration share the single `restoreBackupJson` path.
 
 ## Out of Scope
 

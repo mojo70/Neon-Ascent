@@ -2,6 +2,7 @@ package com.neon.ascent.feature.glucose.ui
 
 import com.neon.ascent.core.domain.alarm.AlarmDecision
 import com.neon.ascent.core.domain.alarm.AlarmRule
+import com.neon.ascent.core.domain.glucose.GlucoseAccount
 import com.neon.ascent.core.domain.glucose.GlucoseAlarmPreferences
 import com.neon.ascent.core.domain.glucose.GlucoseAlarmSounds
 import com.neon.ascent.core.domain.glucose.GlucoseDataSource
@@ -9,6 +10,28 @@ import com.neon.ascent.core.domain.glucose.GlucoseReading
 import com.neon.ascent.core.domain.glucose.GlucoseSubject
 import com.neon.ascent.core.domain.glucose.GlucoseSystemHealth
 import com.neon.ascent.core.domain.glucose.NightscoutFallbackSettings
+import com.neon.ascent.core.domain.glucose.NightscoutFallbackStatus
+
+/**
+ * Presentation model for a configured [GlucoseAccount] in Glucose Settings.
+ *
+ * Sensitive secrets (Share password, Nightscout token) are never placed on this model,
+ * and [toString] redacts [shareUsername] so credentials cannot leak into logs.
+ */
+data class GlucoseAccountItemUi(
+    val account: GlucoseAccount,
+    val hasShareCredentials: Boolean = false,
+    val shareUsername: String? = null,
+    val hasNightscoutSecret: Boolean = false,
+    val lastSuccessfulPollMillis: Long? = null,
+    val activeSource: GlucoseDataSource? = null,
+    val nightscoutFallbackStatus: NightscoutFallbackStatus = NightscoutFallbackStatus.Idle,
+) {
+    override fun toString(): String =
+        "GlucoseAccountItemUi(id=${account.id}, subject=${account.subject}, " +
+            "displayName=${account.resolvedDisplayName}, enabled=${account.enabled}, " +
+            "hasShareCredentials=$hasShareCredentials, hasNightscoutSecret=$hasNightscoutSecret)"
+}
 
 /**
  * Typed, user-facing error states for the Glucose monitoring surface.
@@ -93,4 +116,7 @@ data class GlucoseUiState(
     val activeSource: GlucoseDataSource? = null,
     val activeSubject: GlucoseSubject = GlucoseSubject.self(),
     val knownSubjects: List<GlucoseSubject> = listOf(GlucoseSubject.self()),
+    val accounts: List<GlucoseAccountItemUi> = emptyList(),
+    val accountMutationError: String? = null,
+    val accountNightscoutTestState: NightscoutConnectionState = NightscoutConnectionState.Idle,
 )

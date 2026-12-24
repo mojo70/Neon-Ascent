@@ -19,7 +19,10 @@ import com.neon.ascent.MainActivity
 import com.neon.ascent.core.data.datastore.FollowerPreferencesDataStore
 import com.neon.ascent.core.domain.alarm.AlarmReason
 import com.neon.ascent.core.domain.alarm.AlarmRule
+import com.neon.ascent.core.domain.alarm.AlarmState
 import com.neon.ascent.core.domain.alarm.NotificationPriority
+import com.neon.ascent.core.domain.glucose.GlucoseAccount
+import com.neon.ascent.core.domain.glucose.GlucoseAccountRepository
 import com.neon.ascent.core.domain.glucose.GlucoseAlarmPreferences
 import com.neon.ascent.core.domain.glucose.GlucoseAlarmSounds
 import com.neon.ascent.core.domain.glucose.GlucoseReading
@@ -32,11 +35,16 @@ import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -44,16 +52,21 @@ import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 /**
- * Foreground service that keeps Dexcom Share polling alive, observes [GlucoseRepository],
- * evaluates readings via [FollowerNotificationCoordinator], and manages the in-place ongoing
- * status notification ([STATUS_NOTIFICATION_ID]) and critical alarm notifications
- * ([ALARM_NOTIFICATION_ID]).
+ * Foreground service that keeps Dexcom Share polling alive, observes [GlucoseRepository] and
+ * [GlucoseAccountRepository], evaluates readings independently per enabled account via
+ * [MultiAccountFollowerCoordinator] (or legacy [FollowerNotificationCoordinator] when no accounts
+ * are configured), and manages the ongoing status notification ([STATUS_NOTIFICATION_ID]) and
+ * isolated per-account alarm notifications.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 @AndroidEntryPoint
 class FollowerService : Service() {
 
     @Inject
     lateinit var glucoseRepository: GlucoseRepository
+
+    @Inject
+    lateinit var glucoseAccountRepository: GlucoseAccountRepository
 
     @Inject
     lateinit var exactAlarmScheduler: ExactAlarmScheduler
@@ -68,14 +81,18 @@ class FollowerService : Service() {
     lateinit var batteryOptimizationHelper: BatteryOptimizationHelper
 
     private val coordinator = FollowerNotificationCoordinator()
+    private val multiAccountCoordinator = MultiAccountFollowerCoordinator()
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val evaluationMutex = Mutex()
 
     private var observeJob: Job? = null
     private var pollJob: Job? = null
+    private var isMultiAccountMode: Boolean = false
     private var latestReading: GlucoseReading? = null
     private var latestSubject: GlucoseSubject = GlucoseSubject.self()
     private var latestAlarmSounds: GlucoseAlarmSounds = GlucoseAlarmSounds()
+    private var latestMultiAccountInputs: List<AccountEvaluationInput> = emptyList()
+    private val persistedSnoozeSubjectIds = mutableSetOf<String>()
 
     private val notificationManager: NotificationManager
         get() = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
@@ -101,6 +118,7 @@ class FollowerService : Service() {
                 coordinator.buildStatusSpec(
                     reading = latestReading,
                     lastSuccessfulPollMillis = currentLastSuccessfulPollMillis(),
+                    subjectLabel = notificationSubjectLabel(latestSubject),
                 ),
             ),
         )
@@ -115,7 +133,9 @@ class FollowerService : Service() {
                 val reasonExtra = intent.getStringExtra(EXTRA_ALARM_REASON)
                 val snoozeOverrideMinutes = intent.getIntExtra(EXTRA_SNOOZE_MINUTES, -1)
                 val isTestAlarm = intent.getBooleanExtra(EXTRA_IS_TEST_ALARM, false)
+                val accountIdExtra = intent.getStringExtra(EXTRA_ACCOUNT_ID)
                 handleSnooze(
+                    accountIdExtra = accountIdExtra,
                     reasonExtra = reasonExtra,
                     snoozeOverrideMinutes = snoozeOverrideMinutes,
                     isTestAlarm = isTestAlarm,
@@ -222,43 +242,121 @@ class FollowerService : Service() {
         }
     }
 
-    private data class ObservedFollowerState(
-        val reading: GlucoseReading?,
-        val rule: AlarmRule,
-        val sounds: GlucoseAlarmSounds,
-        val subject: GlucoseSubject,
-    )
+    private sealed interface ObservedServiceState {
+        data class Legacy(
+            val reading: GlucoseReading?,
+            val rule: AlarmRule,
+            val sounds: GlucoseAlarmSounds,
+            val subject: GlucoseSubject,
+        ) : ObservedServiceState
+
+        data class MultiAccount(
+            val inputs: List<AccountEvaluationInput>,
+            val sounds: GlucoseAlarmSounds,
+        ) : ObservedServiceState
+    }
 
     private fun ensureObserving() {
         if (observeJob?.isActive == true) return
 
         observeJob = serviceScope.launch {
-            combine(
-                glucoseRepository.observeLatest(),
-                followerPreferencesDataStore.alarmRule,
-                followerPreferencesDataStore.alarmSounds,
-                glucoseRepository.observeActiveSubject(),
-            ) { reading, rule, sounds, subject ->
-                ObservedFollowerState(
-                    reading = reading,
-                    rule = rule,
-                    sounds = sounds,
-                    subject = subject,
-                )
-            }.collect { observed ->
-                evaluationMutex.withLock {
-                    latestReading = observed.reading
-                    latestSubject = observed.subject
-                    latestAlarmSounds = observed.sounds
-                    glucoseNotificationChannels.ensureAlarmChannels(observed.sounds)
-                    evaluateAndActLocked(
-                        reading = observed.reading,
-                        rule = observed.rule,
-                        sounds = observed.sounds,
-                        subject = observed.subject,
-                    )
+            glucoseAccountRepository.observeAccounts()
+                .flatMapLatest { accounts ->
+                    if (accounts.isEmpty()) {
+                        observeLegacySingleAccountFlow()
+                    } else {
+                        observeMultiAccountFlow(accounts)
+                    }
                 }
+                .collect { observed ->
+                    evaluationMutex.withLock {
+                        when (observed) {
+                            is ObservedServiceState.Legacy -> {
+                                isMultiAccountMode = false
+                                latestReading = observed.reading
+                                latestSubject = observed.subject
+                                latestAlarmSounds = observed.sounds
+                                glucoseNotificationChannels.ensureAlarmChannels(observed.sounds)
+                                evaluateAndActLocked(
+                                    reading = observed.reading,
+                                    rule = observed.rule,
+                                    sounds = observed.sounds,
+                                    subject = observed.subject,
+                                )
+                            }
+
+                            is ObservedServiceState.MultiAccount -> {
+                                isMultiAccountMode = true
+                                latestMultiAccountInputs = observed.inputs
+                                latestAlarmSounds = observed.sounds
+                                val primaryInput = selectPrimaryInput(observed.inputs)
+                                latestReading = primaryInput?.reading
+                                latestSubject = primaryInput?.account?.toGlucoseSubject()
+                                    ?: GlucoseSubject.self()
+                                glucoseNotificationChannels.ensureAlarmChannels(observed.sounds)
+                                evaluateMultiAccountAndActLocked(
+                                    inputs = observed.inputs,
+                                    sounds = observed.sounds,
+                                )
+                            }
+                        }
+                    }
+                }
+        }
+    }
+
+    private fun observeLegacySingleAccountFlow(): Flow<ObservedServiceState.Legacy> =
+        combine(
+            glucoseRepository.observeLatest(),
+            followerPreferencesDataStore.alarmRule,
+            followerPreferencesDataStore.alarmSounds,
+            glucoseRepository.observeActiveSubject(),
+        ) { reading, rule, sounds, subject ->
+            ObservedServiceState.Legacy(
+                reading = reading,
+                rule = rule,
+                sounds = sounds,
+                subject = subject,
+            )
+        }
+
+    private fun observeMultiAccountFlow(
+        accounts: List<GlucoseAccount>,
+    ): Flow<ObservedServiceState.MultiAccount> {
+        val enabledAccounts = accounts
+            .filter { it.enabled }
+            .sortedWith(GlucoseAccount.Comparator)
+
+        val readingsByAccountFlow: Flow<Map<String, GlucoseReading?>> =
+            if (enabledAccounts.isEmpty()) {
+                flowOf(emptyMap())
+            } else {
+                combine(
+                    enabledAccounts.map { account ->
+                        glucoseRepository.observeLatestForSubject(account.subjectId)
+                            .map { reading -> account.id to reading }
+                    },
+                ) { pairs -> pairs.toMap() }
             }
+
+        return combine(
+            readingsByAccountFlow,
+            glucoseRepository.accountPollStates,
+            followerPreferencesDataStore.alarmSounds,
+        ) { readingsByAccount, pollStates, sounds ->
+            val inputs = enabledAccounts.map { account ->
+                val pollState = pollStates[account.id]
+                AccountEvaluationInput(
+                    account = account,
+                    reading = readingsByAccount[account.id],
+                    lastSuccessfulPollMillis = pollState?.lastSuccessfulPollMillis,
+                    pollResult = pollState?.lastRefreshResult,
+                )
+            }
+            ObservedServiceState.MultiAccount(
+                inputs = inputs,
+                sounds = sounds,
+            )
         }
     }
 
@@ -266,68 +364,170 @@ class FollowerService : Service() {
         if (pollJob?.isActive == true) return
 
         pollJob = serviceScope.launch {
-            val refreshResult = try {
-                glucoseRepository.refresh()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                Log.w(TAG, "Unexpected error during glucose refresh (${e.javaClass.simpleName})")
-                GlucoseRefreshResult.RequestFailed(
-                    reason = GlucoseRefreshFailureReason.UNKNOWN,
-                    message = "Unexpected error during glucose refresh",
-                )
-            }
-
-            when (refreshResult) {
-                is GlucoseRefreshResult.NewData -> {
-                    Log.d(
-                        TAG,
-                        "Glucose poll succeeded with ${refreshResult.newReadingCount} new reading(s) (source=${refreshResult.source})",
-                    )
-                }
-
-                is GlucoseRefreshResult.NoNewData -> {
-                    Log.d(TAG, "Glucose poll succeeded with no new readings (source=${refreshResult.source})")
-                }
-
-                is GlucoseRefreshResult.RequestFailed -> {
-                    // Never log raw exception stack traces that could expose URL query params or tokens.
-                    Log.w(
-                        TAG,
-                        "Glucose poll request failed (reason=${refreshResult.reason}): ${refreshResult.message}",
-                    )
-                }
-            }
-
             try {
-                evaluationMutex.withLock {
-                    // Re-read the latest persisted rule/reading so NO_DATA timeouts and snooze expiries
-                    // fire promptly even if refresh() produced no new reading or failed.
-                    val rule = followerPreferencesDataStore.alarmRule.first()
-                    val reading = glucoseRepository.observeLatest().first()
-                    val sounds = followerPreferencesDataStore.alarmSounds.first()
-                    val subject = glucoseRepository.observeActiveSubject().first()
-                    latestReading = reading
-                    latestSubject = subject
-                    latestAlarmSounds = sounds
-                    glucoseNotificationChannels.ensureAlarmChannels(sounds)
-                    evaluateAndActLocked(
-                        reading = reading,
-                        rule = rule,
-                        sounds = sounds,
-                        subject = subject,
-                        pollResult = refreshResult,
-                    )
-                }
+                glucoseAccountRepository.ensureMigratedFromLegacySingleAccount()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                Log.w(TAG, "Failed to evaluate glucose state after poll (${e.javaClass.simpleName})")
+                Log.w(TAG, "Legacy account migration check failed (${e.javaClass.simpleName})")
+            }
+
+            val accounts = try {
+                glucoseAccountRepository.getAccounts()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Log.w(TAG, "Unable to read glucose accounts (${e.javaClass.simpleName})")
+                emptyList()
+            }
+
+            if (accounts.isNotEmpty()) {
+                runMultiAccountPollCycle(accounts)
+            } else {
+                runLegacySingleAccountPollCycle()
             }
         }
     }
 
+    private suspend fun runMultiAccountPollCycle(accounts: List<GlucoseAccount>) {
+        val enabledAccounts = accounts
+            .filter { it.enabled }
+            .sortedWith(GlucoseAccount.Comparator)
+
+        val results = try {
+            glucoseRepository.refreshAllEnabledAccounts()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Log.w(TAG, "Unexpected error during multi-account glucose refresh (${e.javaClass.simpleName})")
+            emptyMap()
+        }
+
+        for ((accountId, refreshResult) in results) {
+            when (refreshResult) {
+                is GlucoseRefreshResult.NewData -> {
+                    Log.d(
+                        TAG,
+                        "Account=$accountId poll succeeded with ${refreshResult.newReadingCount} new reading(s) " +
+                            "(source=${refreshResult.source})",
+                    )
+                }
+
+                is GlucoseRefreshResult.NoNewData -> {
+                    Log.d(
+                        TAG,
+                        "Account=$accountId poll succeeded with no new readings (source=${refreshResult.source})",
+                    )
+                }
+
+                is GlucoseRefreshResult.RequestFailed -> {
+                    // Never log raw exception stack traces or credentials.
+                    Log.w(
+                        TAG,
+                        "Account=$accountId poll failed (reason=${refreshResult.reason}): ${refreshResult.message}",
+                    )
+                }
+            }
+        }
+
+        try {
+            val sounds = followerPreferencesDataStore.alarmSounds.first()
+            val pollStates = glucoseRepository.accountPollStates.value
+            val inputs = enabledAccounts.map { account ->
+                val reading = glucoseRepository.observeLatestForSubject(account.subjectId).first()
+                val pollState = pollStates[account.id]
+                AccountEvaluationInput(
+                    account = account,
+                    reading = reading,
+                    lastSuccessfulPollMillis = pollState?.lastSuccessfulPollMillis,
+                    pollResult = results[account.id] ?: pollState?.lastRefreshResult,
+                )
+            }
+
+            evaluationMutex.withLock {
+                isMultiAccountMode = true
+                latestMultiAccountInputs = inputs
+                latestAlarmSounds = sounds
+                val primaryInput = selectPrimaryInput(inputs)
+                latestReading = primaryInput?.reading
+                latestSubject = primaryInput?.account?.toGlucoseSubject() ?: GlucoseSubject.self()
+                glucoseNotificationChannels.ensureAlarmChannels(sounds)
+                evaluateMultiAccountAndActLocked(
+                    inputs = inputs,
+                    sounds = sounds,
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Log.w(TAG, "Failed to evaluate multi-account glucose state after poll (${e.javaClass.simpleName})")
+        }
+    }
+
+    private suspend fun runLegacySingleAccountPollCycle() {
+        val refreshResult = try {
+            glucoseRepository.refresh()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Log.w(TAG, "Unexpected error during glucose refresh (${e.javaClass.simpleName})")
+            GlucoseRefreshResult.RequestFailed(
+                reason = GlucoseRefreshFailureReason.UNKNOWN,
+                message = "Unexpected error during glucose refresh",
+            )
+        }
+
+        when (refreshResult) {
+            is GlucoseRefreshResult.NewData -> {
+                Log.d(
+                    TAG,
+                    "Glucose poll succeeded with ${refreshResult.newReadingCount} new reading(s) (source=${refreshResult.source})",
+                )
+            }
+
+            is GlucoseRefreshResult.NoNewData -> {
+                Log.d(TAG, "Glucose poll succeeded with no new readings (source=${refreshResult.source})")
+            }
+
+            is GlucoseRefreshResult.RequestFailed -> {
+                // Never log raw exception stack traces that could expose URL query params or tokens.
+                Log.w(
+                    TAG,
+                    "Glucose poll request failed (reason=${refreshResult.reason}): ${refreshResult.message}",
+                )
+            }
+        }
+
+        try {
+            evaluationMutex.withLock {
+                // Re-read the latest persisted rule/reading so NO_DATA timeouts and snooze expiries
+                // fire promptly even if refresh() produced no new reading or failed.
+                val rule = followerPreferencesDataStore.alarmRule.first()
+                val reading = glucoseRepository.observeLatest().first()
+                val sounds = followerPreferencesDataStore.alarmSounds.first()
+                val subject = glucoseRepository.observeActiveSubject().first()
+                isMultiAccountMode = false
+                latestReading = reading
+                latestSubject = subject
+                latestAlarmSounds = sounds
+                glucoseNotificationChannels.ensureAlarmChannels(sounds)
+                evaluateAndActLocked(
+                    reading = reading,
+                    rule = rule,
+                    sounds = sounds,
+                    subject = subject,
+                    pollResult = refreshResult,
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Log.w(TAG, "Failed to evaluate glucose state after poll (${e.javaClass.simpleName})")
+        }
+    }
+
     private fun handleSnooze(
+        accountIdExtra: String?,
         reasonExtra: String?,
         snoozeOverrideMinutes: Int,
         isTestAlarm: Boolean,
@@ -346,26 +546,73 @@ class FollowerService : Service() {
             val isFollowerActive = observeJob?.isActive == true ||
                 followerPreferencesDataStore.glucoseFollowerEnabled.first()
 
+            var snoozeToPersist: Pair<String, AlarmState.Snoozed>? = null
             evaluationMutex.withLock {
-                val plan = coordinator.snooze(
-                    reasonOverride = parsedReason,
-                    snoozeMinutes = snoozeMinutes,
-                    now = System.currentTimeMillis(),
-                    isTestAlarm = isTestAlarm,
-                    reading = latestReading,
-                    lastSuccessfulPollMillis = currentLastSuccessfulPollMillis(),
-                    subjectLabel = notificationSubjectLabel(latestSubject),
-                )
-
-                // Always cancel ONLY the alarm notification; never cancel STATUS_NOTIFICATION_ID here.
-                notificationManager.cancel(ALARM_NOTIFICATION_ID)
-
-                if (isFollowerActive) {
-                    postNotificationSafely(
-                        id = plan.statusUpdate.notificationId,
-                        notification = buildStatusNotification(plan.statusUpdate),
+                if (isMultiAccountMode) {
+                    val plan = multiAccountCoordinator.snooze(
+                        accountId = accountIdExtra,
+                        reasonOverride = parsedReason,
+                        snoozeMinutes = snoozeMinutes,
+                        now = System.currentTimeMillis(),
+                        isTestAlarm = isTestAlarm,
+                        inputs = latestMultiAccountInputs,
                     )
+                    plan.cancelledNotificationIds.forEach { id ->
+                        notificationManager.cancel(id)
+                    }
+                    plan.alarmActions.forEach { item ->
+                        if (item.action is AlarmNotificationAction.Cancel) {
+                            notificationManager.cancel(item.notificationId)
+                        }
+                        if (!isTestAlarm) {
+                            val snoozedState =
+                                multiAccountCoordinator.alarmStateFor(item.accountId) as? AlarmState.Snoozed
+                            val subjectId = latestMultiAccountInputs
+                                .firstOrNull { it.account.id == item.accountId }
+                                ?.account
+                                ?.subjectId
+                            if (snoozedState != null && subjectId != null) {
+                                snoozeToPersist = subjectId to snoozedState
+                                persistedSnoozeSubjectIds.add(subjectId)
+                            }
+                        }
+                    }
+                    if (isFollowerActive) {
+                        postNotificationSafely(
+                            id = plan.statusUpdate.notificationId,
+                            notification = buildStatusNotification(plan.statusUpdate),
+                        )
+                    }
+                } else {
+                    val plan = coordinator.snooze(
+                        reasonOverride = parsedReason,
+                        snoozeMinutes = snoozeMinutes,
+                        now = System.currentTimeMillis(),
+                        isTestAlarm = isTestAlarm,
+                        reading = latestReading,
+                        lastSuccessfulPollMillis = currentLastSuccessfulPollMillis(),
+                        subjectLabel = notificationSubjectLabel(latestSubject),
+                    )
+                    if (!isTestAlarm) {
+                        (coordinator.currentState as? AlarmState.Snoozed)?.let { snoozedState ->
+                            snoozeToPersist = latestSubject.id to snoozedState
+                            persistedSnoozeSubjectIds.add(latestSubject.id)
+                        }
+                    }
+
+                    // Always cancel ONLY the alarm notification; never cancel STATUS_NOTIFICATION_ID here.
+                    notificationManager.cancel(ALARM_NOTIFICATION_ID)
+
+                    if (isFollowerActive) {
+                        postNotificationSafely(
+                            id = plan.statusUpdate.notificationId,
+                            notification = buildStatusNotification(plan.statusUpdate),
+                        )
+                    }
                 }
+            }
+            snoozeToPersist?.let { (subjectId, snoozedState) ->
+                followerPreferencesDataStore.recordSnooze(subjectId, snoozedState)
             }
 
             if (!isFollowerActive) {
@@ -420,7 +667,11 @@ class FollowerService : Service() {
         observeJob?.cancel()
         pollJob?.cancel()
         exactAlarmScheduler.stop()
+        multiAccountCoordinator.allTrackedNotificationIds().forEach { id ->
+            notificationManager.cancel(id)
+        }
         notificationManager.cancel(ALARM_NOTIFICATION_ID)
+        multiAccountCoordinator.reset()
 
         serviceScope.launch {
             try {
@@ -463,6 +714,58 @@ class FollowerService : Service() {
             subjectLabel = notificationSubjectLabel(subject),
         )
         applyNotificationPlan(plan)
+        if (coordinator.currentState !is AlarmState.Snoozed &&
+            persistedSnoozeSubjectIds.remove(subject.id)
+        ) {
+            serviceScope.launch {
+                followerPreferencesDataStore.clearSnooze(subject.id)
+            }
+        }
+    }
+
+    private fun evaluateMultiAccountAndActLocked(
+        inputs: List<AccountEvaluationInput>,
+        sounds: GlucoseAlarmSounds = latestAlarmSounds,
+    ) {
+        val urgentChannelId = GlucoseNotificationChannels.channelIdForUrgentLow(sounds.urgentLowSoundUri)
+        val standardChannelId = GlucoseNotificationChannels.channelIdForStandardAlarm(sounds.standardAlarmSoundUri)
+        val plan = multiAccountCoordinator.evaluateAll(
+            inputs = inputs,
+            now = System.currentTimeMillis(),
+            urgentLowChannelId = urgentChannelId,
+            standardAlarmChannelId = standardChannelId,
+        )
+        applyMultiAccountNotificationPlan(plan)
+
+        val clearedSubjectIds = buildList {
+            val activeSubjectIds = inputs.map { it.account.subjectId }.toSet()
+            val iter = persistedSnoozeSubjectIds.iterator()
+            while (iter.hasNext()) {
+                val trackedSubjectId = iter.next()
+                val matchingAccount = inputs.firstOrNull { it.account.subjectId == trackedSubjectId }?.account
+                val stillSnoozed = matchingAccount != null &&
+                    trackedSubjectId in activeSubjectIds &&
+                    multiAccountCoordinator.alarmStateFor(matchingAccount.id) is AlarmState.Snoozed
+                if (!stillSnoozed) {
+                    iter.remove()
+                    add(trackedSubjectId)
+                }
+            }
+        }
+        if (clearedSubjectIds.isNotEmpty()) {
+            serviceScope.launch {
+                clearedSubjectIds.forEach { subjectId ->
+                    followerPreferencesDataStore.clearSnooze(subjectId)
+                }
+            }
+        }
+    }
+
+    private fun selectPrimaryInput(
+        inputs: List<AccountEvaluationInput>,
+    ): AccountEvaluationInput? {
+        val primaryAccount = GlucoseAccount.selectPrimary(inputs.map { it.account }) ?: return null
+        return inputs.firstOrNull { it.account.id == primaryAccount.id }
     }
 
     private fun notificationSubjectLabel(subject: GlucoseSubject): String? =
@@ -475,7 +778,35 @@ class FollowerService : Service() {
             notification = buildStatusNotification(plan.statusUpdate),
         )
 
-        when (val alarmAction = plan.alarmAction) {
+        applyAlarmAction(
+            notificationId = ALARM_NOTIFICATION_ID,
+            alarmAction = plan.alarmAction,
+        )
+    }
+
+    private fun applyMultiAccountNotificationPlan(plan: MultiAccountNotificationPlan) {
+        postNotificationSafely(
+            id = plan.statusUpdate.notificationId,
+            notification = buildStatusNotification(plan.statusUpdate),
+        )
+
+        plan.cancelledNotificationIds.forEach { staleId ->
+            notificationManager.cancel(staleId)
+        }
+
+        plan.alarmActions.forEach { accountAction ->
+            applyAlarmAction(
+                notificationId = accountAction.notificationId,
+                alarmAction = accountAction.action,
+            )
+        }
+    }
+
+    private fun applyAlarmAction(
+        notificationId: Int,
+        alarmAction: AlarmNotificationAction,
+    ) {
+        when (alarmAction) {
             is AlarmNotificationAction.Post -> {
                 if (!glucoseNotificationChannels.isAlarmChannelImportanceSufficient(alarmAction.spec.channelId)) {
                     Log.w(
@@ -491,9 +822,9 @@ class FollowerService : Service() {
             }
 
             AlarmNotificationAction.Cancel -> {
-                // Condition cleared or snoozed: cancel ONLY the alarm notification,
-                // leaving the ongoing status notification active.
-                notificationManager.cancel(ALARM_NOTIFICATION_ID)
+                // Condition cleared or snoozed: cancel ONLY this account's alarm notification,
+                // leaving the ongoing status notification and other accounts' alarms active.
+                notificationManager.cancel(notificationId)
             }
 
             AlarmNotificationAction.NoChange -> {
@@ -558,7 +889,12 @@ class FollowerService : Service() {
             builder.addAction(
                 android.R.drawable.ic_lock_idle_alarm,
                 actionLabel,
-                buildSnoozePendingIntent(reason = reason, isTestAlarm = spec.isTestAlarm),
+                buildSnoozePendingIntent(
+                    reason = reason,
+                    isTestAlarm = spec.isTestAlarm,
+                    accountId = spec.accountId,
+                    notificationId = spec.notificationId,
+                ),
             )
         }
 
@@ -602,10 +938,12 @@ class FollowerService : Service() {
             putExtra(EXTRA_FROM_URGENT_ALARM, true)
             putExtra(EXTRA_IS_TEST_ALARM, spec.isTestAlarm)
             spec.snoozeReason?.let { putExtra(EXTRA_ALARM_REASON, it.name) }
+            spec.accountId?.let { putExtra(EXTRA_ACCOUNT_ID, it) }
         }
+        val offset = (spec.notificationId - ALARM_NOTIFICATION_ID).coerceAtLeast(0)
         return PendingIntent.getActivity(
             this,
-            REQUEST_CODE_FULL_SCREEN_ALARM,
+            REQUEST_CODE_FULL_SCREEN_ALARM_BASE + offset,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -614,15 +952,26 @@ class FollowerService : Service() {
     private fun buildSnoozePendingIntent(
         reason: AlarmReason,
         isTestAlarm: Boolean,
+        accountId: String? = null,
+        notificationId: Int = ALARM_NOTIFICATION_ID,
     ): PendingIntent {
         val intent = Intent(this, FollowerService::class.java).apply {
             action = ACTION_SNOOZE
             putExtra(EXTRA_ALARM_REASON, reason.name)
             putExtra(EXTRA_IS_TEST_ALARM, isTestAlarm)
+            if (!accountId.isNullOrBlank()) {
+                putExtra(EXTRA_ACCOUNT_ID, accountId)
+            }
+        }
+        val requestCode = if (isTestAlarm) {
+            REQUEST_CODE_SNOOZE_TEST
+        } else {
+            val offset = (notificationId - ALARM_NOTIFICATION_ID).coerceAtLeast(0)
+            REQUEST_CODE_SNOOZE_BASE + offset
         }
         return PendingIntent.getForegroundService(
             this,
-            if (isTestAlarm) REQUEST_CODE_SNOOZE_TEST else REQUEST_CODE_SNOOZE,
+            requestCode,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -655,11 +1004,12 @@ class FollowerService : Service() {
 
         const val STATUS_NOTIFICATION_ID = 42_001
         const val ALARM_NOTIFICATION_ID = 42_002
+        const val OTHER_ALARM_NOTIFICATION_ID_BASE = 42_010
 
         private const val REQUEST_CODE_OPEN_APP = 42_100
-        private const val REQUEST_CODE_SNOOZE = 42_101
-        private const val REQUEST_CODE_FULL_SCREEN_ALARM = 42_102
         private const val REQUEST_CODE_SNOOZE_TEST = 42_103
+        private const val REQUEST_CODE_SNOOZE_BASE = 42_200
+        private const val REQUEST_CODE_FULL_SCREEN_ALARM_BASE = 42_300
 
         const val ACTION_START = "com.neon.ascent.follower.ACTION_START"
         const val ACTION_STOP = "com.neon.ascent.follower.ACTION_STOP"
@@ -670,6 +1020,7 @@ class FollowerService : Service() {
         const val EXTRA_SNOOZE_MINUTES = "extra_snooze_minutes"
         const val EXTRA_IS_TEST_ALARM = "extra_is_test_alarm"
         const val EXTRA_FROM_URGENT_ALARM = "extra_from_urgent_alarm"
+        const val EXTRA_ACCOUNT_ID = "extra_account_id"
 
         /** Starts [FollowerService] as a foreground service. */
         fun start(context: Context) {
@@ -693,12 +1044,20 @@ class FollowerService : Service() {
         }
 
         /** Requests snoozing the active alarm on a running [FollowerService]. */
-        fun snooze(context: Context, minutes: Int, reason: AlarmReason? = null) {
+        fun snooze(
+            context: Context,
+            minutes: Int,
+            reason: AlarmReason? = null,
+            accountId: String? = null,
+        ) {
             val intent = Intent(context, FollowerService::class.java).apply {
                 action = ACTION_SNOOZE
                 putExtra(EXTRA_SNOOZE_MINUTES, minutes.coerceAtLeast(1))
                 if (reason != null) {
                     putExtra(EXTRA_ALARM_REASON, reason.name)
+                }
+                if (!accountId.isNullOrBlank()) {
+                    putExtra(EXTRA_ACCOUNT_ID, accountId)
                 }
             }
             try {

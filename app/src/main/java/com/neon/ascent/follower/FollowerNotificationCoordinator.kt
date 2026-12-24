@@ -39,6 +39,7 @@ internal data class AlarmNotificationSpec(
     val useFullScreenIntent: Boolean,
     val snoozeReason: AlarmReason?,
     val isTestAlarm: Boolean = false,
+    val accountId: String? = null,
 )
 
 /** Action to perform on [FollowerService.ALARM_NOTIFICATION_ID] without disturbing the status notification. */
@@ -93,6 +94,8 @@ internal class FollowerNotificationCoordinator(
         urgentLowChannelId: String = GlucoseNotificationChannels.CHANNEL_GLUCOSE_ALARM,
         standardAlarmChannelId: String = GlucoseNotificationChannels.CHANNEL_GLUCOSE_ALARM_STANDARD,
         subjectLabel: String? = null,
+        alarmNotificationId: Int = FollowerService.ALARM_NOTIFICATION_ID,
+        accountId: String? = null,
     ): FollowerNotificationPlan {
         lastPollResult = pollResult
         val decision = alarmEngine.evaluate(
@@ -118,6 +121,8 @@ internal class FollowerNotificationCoordinator(
                     urgentLowChannelId = urgentLowChannelId,
                     standardAlarmChannelId = standardAlarmChannelId,
                     subjectLabel = subjectLabel,
+                    alarmNotificationId = alarmNotificationId,
+                    accountId = accountId,
                 ),
             )
 
@@ -262,6 +267,8 @@ internal class FollowerNotificationCoordinator(
         urgentLowChannelId: String,
         standardAlarmChannelId: String,
         subjectLabel: String?,
+        alarmNotificationId: Int,
+        accountId: String?,
     ): AlarmNotificationSpec {
         val activeState = decision.state as? AlarmState.Active
         val reason = activeState?.reason
@@ -290,7 +297,7 @@ internal class FollowerNotificationCoordinator(
         val channelId = if (isUrgentLow) urgentLowChannelId else standardAlarmChannelId
 
         return AlarmNotificationSpec(
-            notificationId = FollowerService.ALARM_NOTIFICATION_ID,
+            notificationId = alarmNotificationId,
             channelId = channelId,
             title = title,
             body = body,
@@ -298,6 +305,7 @@ internal class FollowerNotificationCoordinator(
             useFullScreenIntent = isUrgentLow,
             snoozeReason = reason,
             isTestAlarm = false,
+            accountId = accountId,
         )
     }
 

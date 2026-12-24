@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -60,6 +61,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
@@ -86,8 +88,11 @@ import com.neon.ascent.core.domain.alarm.AlarmReason
 import com.neon.ascent.core.domain.alarm.AlarmRule
 import com.neon.ascent.core.domain.alarm.AlarmState
 import com.neon.ascent.core.domain.alarm.NotificationPriority
+import com.neon.ascent.core.domain.glucose.GlucoseAccount
 import com.neon.ascent.core.domain.glucose.GlucoseReading
 import com.neon.ascent.core.domain.glucose.GlucoseSubject
+import com.neon.ascent.core.domain.glucose.GlucoseSubjectType
+import com.neon.ascent.core.domain.glucose.NightscoutFallbackSettings
 import com.neon.ascent.core.domain.glucose.Trend
 import com.neon.ascent.feature.glucose.ui.components.AlarmControls
 import com.neon.ascent.feature.glucose.ui.components.GlucoseZone
@@ -170,6 +175,12 @@ fun GlucoseScreen(
         onOpenExactAlarmSettings = viewModel::openExactAlarmSettings,
         onOpenUrgentLowChannelSettings = { viewModel.openAlarmChannelSettings(isUrgentLow = true) },
         onOpenStandardChannelSettings = { viewModel.openAlarmChannelSettings(isUrgentLow = false) },
+        onToggleAccountEnabled = viewModel::setGlucoseAccountEnabled,
+        onSaveAccount = viewModel::saveGlucoseAccount,
+        onDeleteAccount = viewModel::deleteGlucoseAccount,
+        onTestAccountNightscout = viewModel::testAccountNightscoutConnection,
+        onResetAccountNightscoutTestState = viewModel::resetAccountNightscoutTestState,
+        onDismissAccountMutationError = viewModel::dismissAccountMutationError,
         modifier = modifier,
     )
 }
@@ -228,6 +239,30 @@ internal fun GlucoseScreenContent(
     onOpenExactAlarmSettings: () -> Unit = {},
     onOpenUrgentLowChannelSettings: () -> Unit = {},
     onOpenStandardChannelSettings: () -> Unit = {},
+    onToggleAccountEnabled: (accountId: String, enabled: Boolean) -> Unit = { _, _ -> },
+    onSaveAccount: (
+        accountId: String?,
+        subject: GlucoseSubjectType,
+        displayName: String?,
+        enabled: Boolean,
+        shareUsername: String?,
+        sharePassword: String?,
+        clearShareCredentials: Boolean,
+        thresholds: AlarmRule,
+        nightscoutSettings: NightscoutFallbackSettings,
+        nightscoutSecret: String?,
+        clearNightscoutSecret: Boolean,
+        onSuccess: () -> Unit,
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _, _ -> },
+    onDeleteAccount: (accountId: String) -> Unit = {},
+    onTestAccountNightscout: (
+        accountId: String?,
+        baseUrl: String,
+        apiSecretInput: String?,
+        clearSecret: Boolean,
+    ) -> Unit = { _, _, _, _ -> },
+    onResetAccountNightscoutTestState: () -> Unit = {},
+    onDismissAccountMutationError: () -> Unit = {},
 ) {
     val theme = LocalNeonTheme.current
     var showSettings by remember { mutableStateOf(false) }
@@ -266,6 +301,12 @@ internal fun GlucoseScreenContent(
             onOpenExactAlarmSettings = onOpenExactAlarmSettings,
             onOpenUrgentLowChannelSettings = onOpenUrgentLowChannelSettings,
             onOpenStandardChannelSettings = onOpenStandardChannelSettings,
+            onToggleAccountEnabled = onToggleAccountEnabled,
+            onSaveAccount = onSaveAccount,
+            onDeleteAccount = onDeleteAccount,
+            onTestAccountNightscout = onTestAccountNightscout,
+            onResetAccountNightscoutTestState = onResetAccountNightscoutTestState,
+            onDismissAccountMutationError = onDismissAccountMutationError,
             modifier = modifier,
         )
     } else {
@@ -304,6 +345,22 @@ internal fun GlucoseScreenContent(
                         .navigationBarsPadding(),
                 )
             } else {
+                val switchableSubjects = remember(uiState.accounts, uiState.knownSubjects) {
+                    if (uiState.accounts.isNotEmpty()) {
+                        uiState.accounts.map { it.account.toGlucoseSubject() }
+                    } else {
+                        uiState.knownSubjects
+                    }
+                }
+                val openCredentialsEntry: () -> Unit = {
+                    if (uiState.accounts.isNotEmpty()) {
+                        onRefreshSystemHealth()
+                        showSettings = true
+                    } else {
+                        showCredentialsDialog = true
+                    }
+                }
+
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -312,6 +369,14 @@ internal fun GlucoseScreenContent(
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
+                    if (switchableSubjects.size > 1) {
+                        GlucoseMonitorSubjectStrip(
+                            subjects = switchableSubjects,
+                            activeSubject = uiState.activeSubject,
+                            onSelectSubject = onSelectSubject,
+                        )
+                    }
+
                     when {
                         uiState.error != null -> {
                             GlucoseErrorBanner(
@@ -319,7 +384,7 @@ internal fun GlucoseScreenContent(
                                 lastSuccessfulPollMillis = uiState.lastSuccessfulPollMillis,
                                 nowMillis = nowMillis,
                                 isRefreshing = uiState.isRefreshing,
-                                onConfigureCredentials = { showCredentialsDialog = true },
+                                onConfigureCredentials = openCredentialsEntry,
                                 onRetry = onRefresh,
                                 onDismiss = onDismissError,
                             )
@@ -355,7 +420,7 @@ internal fun GlucoseScreenContent(
                         onStartFollowing = onStartFollowing,
                         onStopFollowing = { showStopConfirmDialog = true },
                         onSnooze = onSnooze,
-                        onConfigureCredentials = { showCredentialsDialog = true },
+                        onConfigureCredentials = openCredentialsEntry,
                         onTestAlarm = onTestAlarm,
                     )
 
@@ -444,6 +509,77 @@ internal fun GlucoseScreenContent(
                 null
             },
         )
+    }
+}
+
+@Composable
+private fun GlucoseMonitorSubjectStrip(
+    subjects: List<GlucoseSubject>,
+    activeSubject: GlucoseSubject,
+    onSelectSubject: (GlucoseSubject) -> Unit,
+) {
+    val theme = LocalNeonTheme.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        subjects.forEach { subject ->
+            val isSelected = subject.id == activeSubject.id
+            Surface(
+                onClick = { onSelectSubject(subject) },
+                color = if (isSelected) theme.accent.copy(alpha = 0.16f) else theme.surface,
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (isSelected) theme.accent else theme.hairline,
+                ),
+                modifier = Modifier.semantics {
+                    contentDescription = "Switch glucose monitor subject to ${subject.resolvedDisplayName}"
+                },
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = subject.resolvedDisplayName,
+                        color = if (isSelected) theme.accent else theme.inkMuted,
+                        fontSize = 11.sp,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (subject.type == GlucoseSubjectType.SELF) {
+                        Surface(
+                            color = if (isSelected) {
+                                theme.accent.copy(alpha = 0.22f)
+                            } else {
+                                Color.Transparent
+                            },
+                            shape = RoundedCornerShape(4.dp),
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (isSelected) theme.accent.copy(alpha = 0.6f) else theme.hairline,
+                            ),
+                        ) {
+                            Text(
+                                text = "SELF",
+                                color = if (isSelected) theme.accent else theme.inkMuted,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1889,6 +2025,116 @@ private fun GlucoseScreenPilotPreview() {
                 hasCredentials = true,
                 configuredUsername = "runner@neon.ascent",
                 reliabilityStatus = GlucoseReliabilityStatus.HEALTHY,
+            ),
+            nowMillis = now,
+            onBack = {},
+            onStartFollowing = {},
+            onStopFollowing = {},
+            onSnooze = {},
+            onRefresh = {},
+            onSaveCredentials = { _, _ -> },
+            onDismissError = {},
+            onUpdateThresholds = { _, _, _, _, _ -> },
+        )
+    }
+}
+
+@Preview(name = "GlucoseScreen — Multi-Account (Steve Light)", showSystemUi = true)
+@Composable
+private fun GlucoseScreenMultiAccountStevePreview() {
+    val now = 1_700_000_000_000L
+    val selfAccount = GlucoseAccount.self()
+    val mayaAccount = GlucoseAccount.other(displayName = "Maya", id = "acct_maya")
+    val sampleValues = listOf(104, 110, 116, 121, 118, 114, 111)
+    val history = sampleValues.mapIndexed { index, value ->
+        val minutesAgo = (sampleValues.lastIndex - index) * 35L + 2L
+        GlucoseReading(
+            value = value,
+            timestamp = now - (minutesAgo * 60_000L),
+            trend = Trend.Flat,
+            subjectId = selfAccount.subjectId,
+        )
+    }.reversed()
+
+    CompositionLocalProvider(LocalNeonTheme provides NeonThemeData.steve()) {
+        GlucoseScreenContent(
+            uiState = GlucoseUiState(
+                latest = history.first(),
+                history = history,
+                alarmDecision = AlarmDecision(
+                    state = AlarmState.Idle,
+                    shouldNotify = false,
+                    message = "",
+                ),
+                isFollowing = true,
+                rule = selfAccount.thresholds,
+                isLoading = false,
+                lastUpdatedMillis = now - 2 * 60_000L,
+                lastSuccessfulPollMillis = now - 2 * 60_000L,
+                hasCredentials = true,
+                configuredUsername = "you@neon.ascent",
+                reliabilityStatus = GlucoseReliabilityStatus.HEALTHY,
+                activeSubject = selfAccount.toGlucoseSubject(),
+                knownSubjects = listOf(selfAccount.toGlucoseSubject(), mayaAccount.toGlucoseSubject()),
+                accounts = listOf(
+                    GlucoseAccountItemUi(account = selfAccount, hasShareCredentials = true),
+                    GlucoseAccountItemUi(account = mayaAccount, hasShareCredentials = true),
+                ),
+            ),
+            nowMillis = now,
+            onBack = {},
+            onStartFollowing = {},
+            onStopFollowing = {},
+            onSnooze = {},
+            onRefresh = {},
+            onSaveCredentials = { _, _ -> },
+            onDismissError = {},
+            onUpdateThresholds = { _, _, _, _, _ -> },
+        )
+    }
+}
+
+@Preview(name = "GlucoseScreen — Multi-Account (Pilot Dark)", showSystemUi = true)
+@Composable
+private fun GlucoseScreenMultiAccountPilotPreview() {
+    val now = 1_700_000_000_000L
+    val selfAccount = GlucoseAccount.self()
+    val mayaAccount = GlucoseAccount.other(displayName = "Maya", id = "acct_maya")
+    val sampleValues = listOf(148, 142, 134, 128, 124, 119, 116)
+    val history = sampleValues.mapIndexed { index, value ->
+        val minutesAgo = (sampleValues.lastIndex - index) * 35L + 3L
+        GlucoseReading(
+            value = value,
+            timestamp = now - (minutesAgo * 60_000L),
+            trend = Trend.FortyFiveDown,
+            subjectId = mayaAccount.subjectId,
+        )
+    }.reversed()
+
+    CompositionLocalProvider(LocalNeonTheme provides NeonThemeData.pilot()) {
+        GlucoseScreenContent(
+            uiState = GlucoseUiState(
+                latest = history.first(),
+                history = history,
+                alarmDecision = AlarmDecision(
+                    state = AlarmState.Idle,
+                    shouldNotify = false,
+                    message = "",
+                ),
+                isFollowing = true,
+                rule = mayaAccount.thresholds,
+                isLoading = false,
+                lastUpdatedMillis = now - 3 * 60_000L,
+                lastSuccessfulPollMillis = now - 3 * 60_000L,
+                hasCredentials = true,
+                configuredUsername = "maya@neon.ascent",
+                reliabilityStatus = GlucoseReliabilityStatus.HEALTHY,
+                activeSubject = mayaAccount.toGlucoseSubject(),
+                knownSubjects = listOf(selfAccount.toGlucoseSubject(), mayaAccount.toGlucoseSubject()),
+                accounts = listOf(
+                    GlucoseAccountItemUi(account = selfAccount, hasShareCredentials = true),
+                    GlucoseAccountItemUi(account = mayaAccount, hasShareCredentials = true),
+                ),
             ),
             nowMillis = now,
             onBack = {},

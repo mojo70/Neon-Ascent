@@ -1,9 +1,11 @@
 package com.neon.ascent.core.data.datastore
 
 import android.content.Context
+import com.neon.ascent.core.data.glucose.GlucoseAccountMigrationStateStore
 import com.neon.ascent.core.data.glucose.GlucoseSourceProvenanceStore
 import com.neon.ascent.core.data.glucose.GlucoseSubjectStore
 import com.neon.ascent.core.domain.glucose.GlucoseAlarmPreferences
+import com.neon.ascent.core.domain.glucose.GlucoseAlarmSnoozeStore
 import com.neon.ascent.core.domain.glucose.NightscoutFallbackPreferences
 import dagger.Module
 import dagger.Provides
@@ -81,4 +83,16 @@ object DataStoreModule {
     fun provideGlucoseSubjectStore(
         followerPreferencesDataStore: FollowerPreferencesDataStore
     ): GlucoseSubjectStore = followerPreferencesDataStore
+
+    @Provides
+    @Singleton
+    fun provideGlucoseAccountMigrationStateStore(
+        followerPreferencesDataStore: FollowerPreferencesDataStore
+    ): GlucoseAccountMigrationStateStore = followerPreferencesDataStore
+
+    @Provides
+    @Singleton
+    fun provideGlucoseAlarmSnoozeStore(
+        followerPreferencesDataStore: FollowerPreferencesDataStore
+    ): GlucoseAlarmSnoozeStore = followerPreferencesDataStore
 }

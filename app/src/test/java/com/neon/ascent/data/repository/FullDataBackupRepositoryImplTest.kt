@@ -7,6 +7,7 @@ import androidx.room.DatabaseConfiguration
 import androidx.room.InvalidationTracker
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import com.neon.ascent.core.data.NeonAscentDatabase
+import com.neon.ascent.core.data.glucose.toEntity
 import com.neon.ascent.core.data.local.dao.*
 import com.neon.ascent.core.data.local.entity.*
 import com.neon.ascent.core.data.mapper.toDomain
@@ -681,11 +682,54 @@ class FullDataBackupRepositoryImplTest {
         }
     }
 
+    private class FakeTestGlucoseAccountDao : com.neon.ascent.core.data.glucose.GlucoseAccountDao {
+        private val accounts = kotlinx.coroutines.flow.MutableStateFlow<Map<String, com.neon.ascent.core.data.glucose.GlucoseAccountEntity>>(emptyMap())
+
+        override fun observeAll(): Flow<List<com.neon.ascent.core.data.glucose.GlucoseAccountEntity>> =
+            accounts.map { map ->
+                map.values.sortedWith(
+                    compareBy<com.neon.ascent.core.data.glucose.GlucoseAccountEntity> { if (it.subject == "SELF") 0 else 1 }
+                        .thenBy { (it.displayName ?: "You").lowercase() }
+                        .thenBy { it.id }
+                )
+            }
+
+        override suspend fun getAll(): List<com.neon.ascent.core.data.glucose.GlucoseAccountEntity> =
+            accounts.value.values.sortedWith(
+                compareBy<com.neon.ascent.core.data.glucose.GlucoseAccountEntity> { if (it.subject == "SELF") 0 else 1 }
+                    .thenBy { (it.displayName ?: "You").lowercase() }
+                    .thenBy { it.id }
+            )
+
+        override suspend fun getById(id: String): com.neon.ascent.core.data.glucose.GlucoseAccountEntity? =
+            accounts.value[id]
+
+        override suspend fun getSelf(): com.neon.ascent.core.data.glucose.GlucoseAccountEntity? =
+            accounts.value.values.firstOrNull { it.subject == "SELF" }
+
+        override suspend fun upsert(account: com.neon.ascent.core.data.glucose.GlucoseAccountEntity) {
+            accounts.value = accounts.value + (account.id to account)
+        }
+
+        override suspend fun upsertAll(accounts: List<com.neon.ascent.core.data.glucose.GlucoseAccountEntity>) {
+            this.accounts.value = this.accounts.value + accounts.associateBy { it.id }
+        }
+
+        override suspend fun deleteById(id: String) {
+            accounts.value = accounts.value - id
+        }
+
+        override suspend fun clearAll() {
+            accounts.value = emptyMap()
+        }
+    }
+
     private class TestNeonAscentDatabase(
         val fakeLibraryDao: FakeLibraryDao = FakeLibraryDao(),
         val fakeRiteSessionDao: FakeRiteSessionDao = FakeRiteSessionDao(),
         val fakeNeonChargeLabelDao: FakeTestNeonChargeLabelDao = FakeTestNeonChargeLabelDao(),
-        val fakeGlucoseDao: FakeTestGlucoseDao = FakeTestGlucoseDao()
+        val fakeGlucoseDao: FakeTestGlucoseDao = FakeTestGlucoseDao(),
+        val fakeGlucoseAccountDao: FakeTestGlucoseAccountDao = FakeTestGlucoseAccountDao()
     ) : NeonAscentDatabase() {
         var clearAllTablesCalled = false
         override fun clearAllTables() { clearAllTablesCalled = true }
@@ -714,6 +758,7 @@ class FullDataBackupRepositoryImplTest {
         override fun sanctuaryDao(): com.neon.ascent.core.data.local.dao.SanctuaryDao = throw NotImplementedError()
         override fun neonChargeLabelDao(): NeonChargeLabelDao = fakeNeonChargeLabelDao
         override fun glucoseDao(): com.neon.ascent.core.data.glucose.GlucoseDao = fakeGlucoseDao
+        override fun glucoseAccountDao(): com.neon.ascent.core.data.glucose.GlucoseAccountDao = fakeGlucoseAccountDao
     }
 
     private class TestAppDatabase : AppDatabase() {
@@ -1008,6 +1053,8 @@ class FullDataBackupRepositoryImplTest {
     private lateinit var neuralMemoryDao: FakeNeuralMemoryDao
     private lateinit var chatDao: FakeChatDao
     private lateinit var glucoseDao: FakeTestGlucoseDao
+    private lateinit var glucoseAccountDao: FakeTestGlucoseAccountDao
+    private lateinit var glucoseAccountCredentialStore: com.neon.ascent.core.data.glucose.InMemoryGlucoseAccountCredentialStore
     private lateinit var coreDatabase: TestNeonAscentDatabase
     private lateinit var appDatabase: TestAppDatabase
     private lateinit var repository: FullDataBackupRepositoryImpl
@@ -1028,9 +1075,16 @@ class FullDataBackupRepositoryImplTest {
         neuralMemoryDao = FakeNeuralMemoryDao()
         chatDao = FakeChatDao()
         glucoseDao = FakeTestGlucoseDao()
+        glucoseAccountDao = FakeTestGlucoseAccountDao()
+        glucoseAccountCredentialStore = com.neon.ascent.core.data.glucose.InMemoryGlucoseAccountCredentialStore()
         val fakeLibraryDao = FakeLibraryDao()
         val fakeRiteSessionDao = FakeRiteSessionDao()
-        coreDatabase = TestNeonAscentDatabase(fakeLibraryDao, fakeRiteSessionDao, fakeGlucoseDao = glucoseDao)
+        coreDatabase = TestNeonAscentDatabase(
+            fakeLibraryDao,
+            fakeRiteSessionDao,
+            fakeGlucoseDao = glucoseDao,
+            fakeGlucoseAccountDao = glucoseAccountDao
+        )
         appDatabase = TestAppDatabase()
         testContext = TestContext(tempFolder.root)
 
@@ -1079,6 +1133,8 @@ class FullDataBackupRepositoryImplTest {
             libraryDao = fakeLibraryDao,
             neonChargeLabelDao = coreDatabase.neonChargeLabelDao(),
             glucoseDao = glucoseDao,
+            glucoseAccountDao = glucoseAccountDao,
+            glucoseAccountCredentialStore = glucoseAccountCredentialStore,
             context = testContext
         )
     }
@@ -1249,7 +1305,7 @@ class FullDataBackupRepositoryImplTest {
 
         // Export payload
         val exportedJson = repository.exportBackupJson(BackupScope())
-        assertTrue(exportedJson.contains("\"version\": 18"))
+        assertTrue(exportedJson.contains("\"version\": 19"))
         assertTrue(exportedJson.contains("\"settingsPayload\""))
         assertTrue(exportedJson.contains("\"operativeProfile\""))
         assertTrue(exportedJson.contains("V_Test"))
@@ -1330,7 +1386,7 @@ class FullDataBackupRepositoryImplTest {
         val json = repository.exportBackupJson(BackupScope())
         assertTrue("JSON should contain goalsPayload", json.contains("goalsPayload"))
         assertTrue("JSON should contain selfMapPayload", json.contains("selfMapPayload"))
-        assertTrue("JSON should contain version 18", json.contains("\"version\": 18"))
+        assertTrue("JSON should contain version 19", json.contains("\"version\": 19"))
 
         // Reset fake DAOs to test restore
         ascensionDao.directives.clear()
@@ -1731,7 +1787,7 @@ class FullDataBackupRepositoryImplTest {
         coreDatabase.fakeLibraryDao.insertHighlight(highlight)
 
         val exportedJson = repository.exportBackupJson(BackupScope())
-        assertTrue("JSON should contain version 18", exportedJson.contains("\"version\": 18"))
+        assertTrue("JSON should contain version 19", exportedJson.contains("\"version\": 19"))
         assertTrue("JSON should contain ritesPayload", exportedJson.contains("ritesPayload"))
         assertTrue("JSON should contain libraryPayload", exportedJson.contains("libraryPayload"))
         assertTrue("JSON should contain preferencesPayload", exportedJson.contains("preferencesPayload"))
@@ -1957,7 +2013,7 @@ class FullDataBackupRepositoryImplTest {
 
         // Act - export payload v11
         val exportedJson = repository.exportBackupJson(BackupScope())
-        assertTrue("JSON should contain version 18", exportedJson.contains("\"version\": 18"))
+        assertTrue("JSON should contain version 19", exportedJson.contains("\"version\": 19"))
         assertTrue("JSON should contain chronicle entry", exportedJson.contains("Daily Origin Day Card reflection note for backup v6"))
         assertTrue("JSON should contain dayLinks or localDate", exportedJson.contains("2026-10-23"))
 
@@ -1996,7 +2052,7 @@ class FullDataBackupRepositoryImplTest {
 
         val exportedJson = repository.exportBackupJson(BackupScope())
 
-        assertTrue("JSON should contain version 18", exportedJson.contains("\"version\": 18"))
+        assertTrue("JSON should contain version 19", exportedJson.contains("\"version\": 19"))
         assertTrue("JSON should contain dietPayload", exportedJson.contains("dietPayload"))
         assertTrue("JSON should contain activeDietId", exportedJson.contains("\"activeDietId\": \"cyber_cyclical_diet\""))
         assertTrue("JSON should contain preferredProteinGramsPerKg", exportedJson.contains("\"preferredProteinGramsPerKg\": 2.0"))
@@ -2037,7 +2093,7 @@ class FullDataBackupRepositoryImplTest {
 
         val exportedJson = repository.exportBackupJson(BackupScope())
 
-        assertTrue("JSON should contain version 18", exportedJson.contains("\"version\": 18"))
+        assertTrue("JSON should contain version 19", exportedJson.contains("\"version\": 19"))
         assertTrue("JSON should contain supplementPayload", exportedJson.contains("supplementPayload"))
         assertTrue("JSON should contain caffeine", exportedJson.contains("caffeine"))
         assertTrue("JSON should contain l_theanine", exportedJson.contains("l_theanine"))
@@ -2080,7 +2136,7 @@ class FullDataBackupRepositoryImplTest {
 
         val exportedJson = repository.exportBackupJson(BackupScope())
 
-        assertTrue("JSON should contain version 18", exportedJson.contains("\"version\": 18"))
+        assertTrue("JSON should contain version 19", exportedJson.contains("\"version\": 19"))
         assertTrue("JSON should contain biohackingProtocolPayload", exportedJson.contains("biohackingProtocolPayload"))
         assertTrue("JSON should contain finnish_sauna", exportedJson.contains("finnish_sauna"))
         assertTrue("JSON should contain cold_water_immersion", exportedJson.contains("cold_water_immersion"))
@@ -2241,7 +2297,7 @@ class FullDataBackupRepositoryImplTest {
         labsFocusDataStore.setLabsFocus(sampleFocus)
 
         val exportedJson = repository.exportBackupJson(BackupScope())
-        assertTrue(exportedJson.contains("\"version\":18") || exportedJson.contains("\"version\": 18"))
+        assertTrue(exportedJson.contains("\"version\":19") || exportedJson.contains("\"version\": 19"))
         assertTrue(exportedJson.contains("labsFocusPayload"))
         assertTrue(exportedJson.contains("LONGEVITY_HEALTHSPAN"))
 
@@ -2445,7 +2501,7 @@ class FullDataBackupRepositoryImplTest {
 
         // Export after import
         val exportedJson = repository.exportBackupJson(BackupScope(includeWorkout = true))
-        assertTrue(exportedJson.contains("\"version\":18") || exportedJson.contains("\"version\": 18"))
+        assertTrue(exportedJson.contains("\"version\":19") || exportedJson.contains("\"version\": 19"))
         assertTrue(exportedJson.contains("\"source\": \"HEAVY\"") || exportedJson.contains("\"source\":\"HEAVY\""))
         assertTrue(exportedJson.contains("heavyExerciseMappings"))
         assertTrue(exportedJson.contains("viking press"))
@@ -2565,8 +2621,8 @@ class FullDataBackupRepositoryImplTest {
         workoutPrefs.setPreferNativeOverHeavy(false)
         val exportedFalseJson = repository.exportBackupJson(BackupScope())
         assertTrue(
-            "JSON should contain version 18",
-            exportedFalseJson.contains("\"version\": 18") || exportedFalseJson.contains("\"version\":18")
+            "JSON should contain version 19",
+            exportedFalseJson.contains("\"version\": 19") || exportedFalseJson.contains("\"version\":19")
         )
         assertTrue(
             "JSON should contain preferNativeOverHeavy false",
@@ -2655,8 +2711,8 @@ class FullDataBackupRepositoryImplTest {
 
         val exportedJson = repository.exportBackupJson(BackupScope())
         assertTrue(
-            "JSON should contain version 18",
-            exportedJson.contains("\"version\": 18") || exportedJson.contains("\"version\":18")
+            "JSON should contain version 19",
+            exportedJson.contains("\"version\": 19") || exportedJson.contains("\"version\":19")
         )
         assertTrue("JSON should contain glucosePreferencesPayload", exportedJson.contains("glucosePreferencesPayload"))
         assertTrue("JSON should contain highThreshold 210", exportedJson.contains("\"highThreshold\": 210"))
@@ -2788,8 +2844,8 @@ class FullDataBackupRepositoryImplTest {
 
         val exportedJson = repository.exportBackupJson(BackupScope())
         assertTrue(
-            "JSON should contain version 18",
-            exportedJson.contains("\"version\": 18") || exportedJson.contains("\"version\":18")
+            "JSON should contain version 19",
+            exportedJson.contains("\"version\": 19") || exportedJson.contains("\"version\":19")
         )
         assertTrue(
             "JSON should contain sanitized nightscoutUrl",
@@ -2942,8 +2998,8 @@ class FullDataBackupRepositoryImplTest {
 
         val exportedJson = repository.exportBackupJson(BackupScope())
         assertTrue(
-            "JSON should contain version 18",
-            exportedJson.contains("\"version\": 18") || exportedJson.contains("\"version\":18")
+            "JSON should contain version 19",
+            exportedJson.contains("\"version\": 19") || exportedJson.contains("\"version\":19")
         )
         assertTrue("JSON should contain glucoseArchivePayload", exportedJson.contains("glucoseArchivePayload"))
         assertTrue("JSON should contain activeSubjectId other_alex", exportedJson.contains("\"activeSubjectId\": \"other_alex\""))
@@ -3084,6 +3140,187 @@ class FullDataBackupRepositoryImplTest {
         assertEquals(128, restoredReadings.single().value)
         assertEquals("NIGHTSCOUT", restoredReadings.single().source)
         assertEquals("other_maya", followerPrefs.activeSubject.first().id)
+    }
+
+    @Test
+    fun `export and restore v19 multi-account list excludes secrets sets reentry flags and supports REPLACE and MERGE`() = runBlocking {
+        val selfEntity = com.neon.ascent.core.data.glucose.GlucoseAccountEntity(
+            id = "self",
+            subject = "SELF",
+            displayName = null,
+            subjectId = "self",
+            enabled = true,
+            highThreshold = 190,
+            lowThreshold = 72,
+            urgentLowThreshold = 56,
+            noDataTimeoutMinutes = 25,
+            alarmsEnabled = true,
+            nightscoutBaseUrl = "https://self-ns.example.com?token=leak-me-not",
+            nightscoutEnabled = true,
+            nightscoutStaleThresholdMinutes = 18,
+            shareCredentialsReentryPending = false,
+            nightscoutTokenReentryPending = false,
+            createdAt = 1000L
+        )
+        val mayaEntity = com.neon.ascent.core.data.glucose.GlucoseAccountEntity(
+            id = "acct_maya",
+            subject = "OTHER",
+            displayName = "Maya",
+            subjectId = "other_maya",
+            enabled = false,
+            highThreshold = 230,
+            lowThreshold = 80,
+            urgentLowThreshold = 60,
+            noDataTimeoutMinutes = 20,
+            alarmsEnabled = true,
+            nightscoutBaseUrl = "",
+            nightscoutEnabled = false,
+            nightscoutStaleThresholdMinutes = 15,
+            shareCredentialsReentryPending = false,
+            nightscoutTokenReentryPending = false,
+            createdAt = 2000L
+        )
+        glucoseAccountDao.upsertAll(listOf(selfEntity, mayaEntity))
+        glucoseAccountCredentialStore.saveShareCredentials("self", "self@example.com", "super-secret-self-pw")
+        glucoseAccountCredentialStore.saveNightscoutSecret("self", "self-api-token-999")
+        glucoseAccountCredentialStore.saveShareCredentials("acct_maya", "maya@example.com", "maya-secret-pw")
+
+        val exportedJson = repository.exportBackupJson(BackupScope())
+        assertTrue(exportedJson.contains("\"version\": 19") || exportedJson.contains("\"version\":19"))
+        assertTrue(exportedJson.contains("glucoseAccountsPayload"))
+        assertTrue(exportedJson.contains("https://self-ns.example.com"))
+        // Standing Rule #6: raw credentials, tokens, and URL-embedded secrets are strictly excluded
+        assertFalse(exportedJson.contains("super-secret-self-pw"))
+        assertFalse(exportedJson.contains("self-api-token-999"))
+        assertFalse(exportedJson.contains("maya-secret-pw"))
+        assertFalse(exportedJson.contains("self@example.com"))
+        assertFalse(exportedJson.contains("leak-me-not"))
+
+        // Simulate destination device with empty Keystore & a stale local account to be replaced
+        glucoseAccountDao.clearAll()
+        glucoseAccountCredentialStore.clearAllForAccount("self")
+        glucoseAccountCredentialStore.clearAllForAccount("acct_maya")
+        glucoseAccountDao.upsert(
+            com.neon.ascent.core.domain.glucose.GlucoseAccount.other(
+                displayName = "Old",
+                id = "acct_old",
+                subjectId = "other_old",
+                createdAt = 500L
+            ).toEntity()
+        )
+        glucoseAccountCredentialStore.saveShareCredentials("acct_old", "old@example.com", "old-pw")
+
+        val replaceResult = repository.restoreBackupJson(exportedJson, RestoreMode.REPLACE)
+        assertTrue(replaceResult.success)
+
+        val restoredAccounts = glucoseAccountDao.getAll()
+        assertEquals(listOf("self", "acct_maya"), restoredAccounts.map { it.id })
+        val restoredSelf = restoredAccounts[0]
+        assertEquals(190, restoredSelf.highThreshold)
+        assertEquals(72, restoredSelf.lowThreshold)
+        assertEquals(56, restoredSelf.urgentLowThreshold)
+        assertEquals("https://self-ns.example.com", restoredSelf.nightscoutBaseUrl)
+        assertTrue(restoredSelf.nightscoutEnabled)
+        assertEquals(18, restoredSelf.nightscoutStaleThresholdMinutes)
+        assertTrue("Restored account must flag Share credential re-entry", restoredSelf.shareCredentialsReentryPending)
+        assertTrue("Restored Nightscout account must flag token re-entry", restoredSelf.nightscoutTokenReentryPending)
+
+        val restoredMaya = restoredAccounts[1]
+        assertEquals("Maya", restoredMaya.displayName)
+        assertFalse(restoredMaya.enabled)
+        assertEquals(230, restoredMaya.highThreshold)
+        assertTrue(restoredMaya.shareCredentialsReentryPending)
+        assertFalse(restoredMaya.nightscoutTokenReentryPending)
+
+        // Removed local account credentials wiped on REPLACE
+        assertFalse(glucoseAccountCredentialStore.hasShareCredentials("acct_old"))
+
+        // MERGE adds a new OTHER account without removing existing accounts
+        val mergeJson = """
+            {
+              "version": 19,
+              "exportedAt": "2026-12-23T00:00:00Z",
+              "appVersion": "1.0",
+              "glucoseAccountsPayload": {
+                "accounts": [
+                  {
+                    "id": "acct_alex",
+                    "subject": "OTHER",
+                    "displayName": "Alex",
+                    "subjectId": "other_alex",
+                    "enabled": true,
+                    "highThreshold": 215,
+                    "lowThreshold": 75,
+                    "urgentLowThreshold": 58,
+                    "noDataTimeoutMinutes": 20,
+                    "alarmsEnabled": true
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+        val mergeResult = repository.restoreBackupJson(mergeJson, RestoreMode.MERGE)
+        assertTrue(mergeResult.success)
+        assertEquals(listOf("self", "acct_alex", "acct_maya"), glucoseAccountDao.getAll().map { it.id })
+    }
+
+    @Test
+    fun `restore legacy v18 payload without glucoseAccountsPayload preserves existing accounts`() = runBlocking {
+        glucoseAccountDao.upsert(
+            com.neon.ascent.core.domain.glucose.GlucoseAccount.self(
+                thresholds = com.neon.ascent.core.domain.alarm.AlarmRule(highThreshold = 195),
+                createdAt = 1000L
+            ).toEntity()
+        )
+
+        val legacyV18Json = """
+            {
+              "version": 18,
+              "exportedAt": "2026-12-22T00:00:00Z",
+              "appVersion": "1.0",
+              "glucoseArchivePayload": {
+                "activeSubjectId": "self",
+                "subjects": [
+                  {"id": "self", "type": "SELF", "displayName": "You", "createdAtEpochMs": 1000}
+                ],
+                "readings": []
+              }
+            }
+        """.trimIndent()
+
+        val result = repository.restoreBackupJson(legacyV18Json, RestoreMode.REPLACE)
+        assertTrue(result.success)
+        assertEquals(1, glucoseAccountDao.getAll().size)
+        assertEquals(195, glucoseAccountDao.getAll().single().highThreshold)
+    }
+
+    @Test
+    fun `restoreBackupJson accepts glucoseAccountsPayload alone and enforces single SELF and valid OTHER names`() = runBlocking {
+        val followerPrefs = com.neon.ascent.core.data.datastore.FollowerPreferencesDataStore(testContext)
+        val accountsOnlyJson = """
+            {
+              "version": 19,
+              "exportedAt": "2026-12-23T00:00:00Z",
+              "appVersion": "1.0",
+              "glucoseAccountsPayload": {
+                "accounts": [
+                  {"id": "self", "subject": "SELF", "enabled": true, "highThreshold": 185, "lowThreshold": 70, "urgentLowThreshold": 55},
+                  {"id": "self_dup", "subject": "SELF", "enabled": true, "highThreshold": 200, "lowThreshold": 70, "urgentLowThreshold": 55},
+                  {"id": "acct_blank", "subject": "OTHER", "displayName": "   ", "enabled": true},
+                  {"id": "acct_maya", "subject": "OTHER", "displayName": "Maya", "subjectId": "other_maya", "enabled": true, "nightscoutUrl": "https://user:pass@maya.example.com?token=xyz", "nightscoutEnabled": true}
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val result = repository.restoreBackupJson(accountsOnlyJson, RestoreMode.REPLACE)
+        assertTrue(result.success)
+
+        val accounts = glucoseAccountDao.getAll()
+        assertEquals(listOf("self", "acct_maya"), accounts.map { it.id })
+        assertEquals("https://maya.example.com", accounts[1].nightscoutBaseUrl)
+        assertEquals("self", followerPrefs.activeSubject.first().id)
+        assertEquals(listOf("self", "other_maya"), glucoseDao.getAllSubjects().map { it.id })
     }
 }
 

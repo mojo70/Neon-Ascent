@@ -2,7 +2,10 @@ package com.neon.ascent.core.data
 
 import com.neon.ascent.core.data.glucose.DexcomCredentialStore
 import com.neon.ascent.core.data.glucose.EncryptedDexcomCredentialStore
+import com.neon.ascent.core.data.glucose.EncryptedGlucoseAccountCredentialStore
 import com.neon.ascent.core.data.glucose.EncryptedNightscoutCredentialStore
+import com.neon.ascent.core.data.glucose.GlucoseAccountCredentialStore
+import com.neon.ascent.core.data.glucose.GlucoseAccountRepositoryImpl
 import com.neon.ascent.core.data.glucose.GlucoseRepositoryImpl
 import com.neon.ascent.core.data.glucose.NightscoutCredentialStore
 import com.neon.ascent.core.data.glucose.NightscoutFallbackConfigProvider
@@ -18,6 +21,7 @@ import com.neon.ascent.core.data.repository.VaultRepositoryImpl
 import com.neon.ascent.core.data.repository.WorkoutRepositoryImpl
 import com.neon.ascent.core.domain.GoalRepository
 import com.neon.ascent.core.domain.SpecialRepository
+import com.neon.ascent.core.domain.glucose.GlucoseAccountRepository
 import com.neon.ascent.core.domain.glucose.GlucoseRepository
 import com.neon.ascent.core.domain.chronicle.ChronicleRepository
 import com.neon.ascent.core.domain.library.repository.LibraryRepository
@@ -163,4 +167,16 @@ abstract class DataModule {
     abstract fun bindGlucoseRepository(
         glucoseRepositoryImpl: GlucoseRepositoryImpl
     ): GlucoseRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindGlucoseAccountCredentialStore(
+        encryptedStore: EncryptedGlucoseAccountCredentialStore
+    ): GlucoseAccountCredentialStore
+
+    @Binds
+    @Singleton
+    abstract fun bindGlucoseAccountRepository(
+        glucoseAccountRepositoryImpl: GlucoseAccountRepositoryImpl
+    ): GlucoseAccountRepository
 }

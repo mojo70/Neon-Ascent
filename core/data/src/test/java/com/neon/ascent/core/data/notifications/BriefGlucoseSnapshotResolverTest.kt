@@ -9,6 +9,7 @@ import com.neon.ascent.core.data.glucose.toEntity
 import com.neon.ascent.core.domain.alarm.AlarmReason
 import com.neon.ascent.core.domain.alarm.AlarmRule
 import com.neon.ascent.core.domain.alarm.AlarmState
+import com.neon.ascent.core.domain.glucose.GlucoseAccount
 import com.neon.ascent.core.domain.glucose.GlucoseReading
 import com.neon.ascent.core.domain.glucose.GlucoseSource
 import com.neon.ascent.core.domain.glucose.GlucoseSubject
@@ -324,5 +325,180 @@ class BriefGlucoseSnapshotResolverTest {
             nowMillis = now,
         )
         assertEquals(son.id, expiredSnooze?.subjectId)
+    }
+
+    @Test
+    fun resolveFromPairs_multiAccountPrefersSelfAndNeverProducesMultiSubjectSentence() {
+        val selfAccount = GlucoseAccount.self(
+            enabled = true,
+            thresholds = AlarmRule(highThreshold = 180, lowThreshold = 70, urgentLowThreshold = 55),
+        )
+        val mayaAccount = GlucoseAccount.other(
+            displayName = "Maya",
+            id = "acct_maya",
+            enabled = true,
+            thresholds = AlarmRule(highThreshold = 200, lowThreshold = 80, urgentLowThreshold = 55),
+        )
+        val selfReading = GlucoseReading(
+            value = 195,
+            timestamp = now - 2 * minMs,
+            trend = Trend.Up,
+            subjectId = selfAccount.subjectId,
+        )
+        val mayaUrgent = GlucoseReading(
+            value = 51,
+            timestamp = now - 1 * minMs,
+            trend = Trend.DoubleDown,
+            subjectId = mayaAccount.subjectId,
+        )
+
+        val clause = BriefGlucoseSnapshotResolver.resolveFromPairs(
+            subjectReadings = listOf(
+                selfAccount.toGlucoseSubject() to selfReading,
+                mayaAccount.toGlucoseSubject() to mayaUrgent,
+            ),
+            activeSubject = mayaAccount.toGlucoseSubject(),
+            followerEnabled = true,
+            alarmRule = defaultRule,
+            nowMillis = now,
+            accounts = listOf(selfAccount, mayaAccount),
+        )
+
+        assertNotNull(clause)
+        assertEquals(GlucoseSubjectType.SELF, clause!!.subjectType)
+        assertEquals("Glucose 195 ↑ high", clause.cardClauseText)
+        assertFalse(clause.cardClauseText.contains("Maya", ignoreCase = true))
+        assertFalse(clause.shadeClauseText.contains("Maya", ignoreCase = true))
+    }
+
+    @Test
+    fun resolveFromPairs_multiAccountWithoutSelfPicksOtherWithActiveAlarmUsingPerAccountThresholds() {
+        val alexAccount = GlucoseAccount.other(
+            displayName = "Alex",
+            id = "acct_alex",
+            enabled = true,
+            thresholds = AlarmRule(highThreshold = 240, lowThreshold = 70, urgentLowThreshold = 55),
+        )
+        val mayaAccount = GlucoseAccount.other(
+            displayName = "Maya",
+            id = "acct_maya",
+            enabled = true,
+            thresholds = AlarmRule(highThreshold = 175, lowThreshold = 80, urgentLowThreshold = 60),
+        )
+
+        // Alex is 210 (in range under Alex's 240 high threshold); Maya is 182 (HIGH active alarm under Maya's 175 threshold)
+        val clause = BriefGlucoseSnapshotResolver.resolveFromPairs(
+            subjectReadings = listOf(
+                alexAccount.toGlucoseSubject() to GlucoseReading(
+                    value = 210,
+                    timestamp = now - 1 * minMs,
+                    trend = Trend.Flat,
+                    subjectId = alexAccount.subjectId,
+                ),
+                mayaAccount.toGlucoseSubject() to GlucoseReading(
+                    value = 182,
+                    timestamp = now - 2 * minMs,
+                    trend = Trend.Up,
+                    subjectId = mayaAccount.subjectId,
+                ),
+            ),
+            activeSubject = alexAccount.toGlucoseSubject(),
+            followerEnabled = true,
+            alarmRule = defaultRule,
+            nowMillis = now,
+            accounts = listOf(alexAccount, mayaAccount),
+        )
+
+        assertNotNull(clause)
+        assertEquals(mayaAccount.subjectId, clause!!.subjectId)
+        assertEquals(GlucoseClauseTrigger.HIGH, clause.trigger)
+        assertEquals("Maya's glucose 182 ↑ high", clause.cardClauseText)
+        assertFalse(clause.cardClauseText.contains("Alex", ignoreCase = true))
+    }
+
+    @Test
+    fun resolveFromPairs_persistedSnoozeSuppressesSnoozedOtherAndFallsBackToUnsnoozedOther() {
+        val alexAccount = GlucoseAccount.other(
+            displayName = "Alex",
+            id = "acct_alex",
+            enabled = true,
+            thresholds = defaultRule,
+        )
+        val mayaAccount = GlucoseAccount.other(
+            displayName = "Maya",
+            id = "acct_maya",
+            enabled = true,
+            thresholds = defaultRule,
+        )
+
+        val clause = BriefGlucoseSnapshotResolver.resolveFromPairs(
+            subjectReadings = listOf(
+                alexAccount.toGlucoseSubject() to GlucoseReading(
+                    value = 50,
+                    timestamp = now - 1 * minMs,
+                    trend = Trend.DoubleDown,
+                    subjectId = alexAccount.subjectId,
+                ),
+                mayaAccount.toGlucoseSubject() to GlucoseReading(
+                    value = 64,
+                    timestamp = now - 2 * minMs,
+                    trend = Trend.Down,
+                    subjectId = mayaAccount.subjectId,
+                ),
+            ),
+            activeSubject = alexAccount.toGlucoseSubject(),
+            followerEnabled = true,
+            alarmRule = defaultRule,
+            nowMillis = now,
+            accounts = listOf(alexAccount, mayaAccount),
+            snoozedAlarmsBySubjectId = mapOf(
+                alexAccount.subjectId to AlarmState.Snoozed(
+                    until = now + 10 * minMs,
+                    previousReason = AlarmReason.URGENT_LOW,
+                ),
+            ),
+        )
+
+        assertNotNull(clause)
+        assertEquals(mayaAccount.subjectId, clause!!.subjectId)
+        assertEquals(GlucoseClauseTrigger.LOW, clause.trigger)
+        assertEquals("Maya's glucose 64 ↓ low", clause.cardClauseText)
+        assertFalse(clause.cardClauseText.contains("Alex", ignoreCase = true))
+    }
+
+    @Test
+    fun resolveFromPairs_expiredPersistedSnoozeDoesNotSuppressAlarm() {
+        val mayaAccount = GlucoseAccount.other(
+            displayName = "Maya",
+            id = "acct_maya",
+            enabled = true,
+            thresholds = defaultRule,
+        )
+
+        val clause = BriefGlucoseSnapshotResolver.resolveFromPairs(
+            subjectReadings = listOf(
+                mayaAccount.toGlucoseSubject() to GlucoseReading(
+                    value = 52,
+                    timestamp = now - 1 * minMs,
+                    trend = Trend.DoubleDown,
+                    subjectId = mayaAccount.subjectId,
+                ),
+            ),
+            activeSubject = mayaAccount.toGlucoseSubject(),
+            followerEnabled = true,
+            alarmRule = defaultRule,
+            nowMillis = now,
+            accounts = listOf(mayaAccount),
+            snoozedAlarmsBySubjectId = mapOf(
+                mayaAccount.subjectId to AlarmState.Snoozed(
+                    until = now - 1_000L,
+                    previousReason = AlarmReason.URGENT_LOW,
+                ),
+            ),
+        )
+
+        assertNotNull(clause)
+        assertEquals(mayaAccount.subjectId, clause!!.subjectId)
+        assertEquals(GlucoseClauseTrigger.URGENT_LOW, clause.trigger)
     }
 }

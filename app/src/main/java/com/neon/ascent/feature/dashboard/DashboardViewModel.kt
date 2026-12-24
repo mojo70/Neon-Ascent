@@ -9,6 +9,8 @@ import com.neon.ascent.core.data.datastore.FollowerPreferencesDataStore
 import com.neon.ascent.core.data.local.dao.InsightDao
 import com.neon.ascent.core.data.local.entity.ActionEventEntity
 import com.neon.ascent.core.data.processor.InsightProjectionProcessor
+import com.neon.ascent.core.domain.glucose.GlucoseAccount
+import com.neon.ascent.core.domain.glucose.GlucoseAccountRepository
 import com.neon.ascent.core.domain.glucose.GlucoseReading
 import com.neon.ascent.core.domain.glucose.GlucoseRepository
 import com.neon.ascent.core.domain.glucose.GlucoseSubject
@@ -94,6 +96,7 @@ class DashboardViewModel @Inject constructor(
     private val ritesRepository: RitesRepository,
     private val workoutPreferencesDataStore: com.neon.ascent.core.data.datastore.WorkoutPreferencesDataStore,
     private val glucoseRepository: GlucoseRepository,
+    private val glucoseAccountRepository: GlucoseAccountRepository,
     private val followerPrefs: FollowerPreferencesDataStore
 ) : ViewModel() {
     val userCharacter: StateFlow<UserCharacter?> = characterRepository.getUserCharacter()
@@ -222,8 +225,19 @@ class DashboardViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    val briefGlucoseClause: StateFlow<BriefGlucoseClause?> = glucoseRepository.observeSubjects()
-        .flatMapLatest { subjects ->
+    val briefGlucoseClause: StateFlow<BriefGlucoseClause?> = combine(
+        glucoseAccountRepository.observeAccounts(),
+        glucoseRepository.observeSubjects(),
+    ) { accounts, observedSubjects ->
+        val byId = LinkedHashMap<String, GlucoseSubject>()
+        observedSubjects.forEach { byId[it.id] = it }
+        accounts.sortedWith(GlucoseAccount.Comparator).forEach { account ->
+            val subject = account.toGlucoseSubject()
+            byId[subject.id] = subject
+        }
+        accounts to byId.values.sortedWith(GlucoseSubject.Comparator)
+    }
+        .flatMapLatest { (accounts, subjects) ->
             if (subjects.isEmpty()) {
                 flowOf(null)
             } else {
@@ -243,19 +257,28 @@ class DashboardViewModel @Inject constructor(
                     }
                 }
 
+                val alarmAndSnoozeFlow = combine(
+                    followerPrefs.alarmRule,
+                    followerPrefs.observeSnoozedAlarms(),
+                ) { alarmRule, snoozedAlarms ->
+                    alarmRule to snoozedAlarms
+                }
+
                 combine(
                     perSubjectLatestFlow,
                     glucoseRepository.observeActiveSubject(),
                     followerPrefs.glucoseFollowerEnabled,
-                    followerPrefs.alarmRule,
+                    alarmAndSnoozeFlow,
                     clockTickFlow,
-                ) { pairs, activeSubject, followerEnabled, alarmRule, nowMillis ->
+                ) { pairs, activeSubject, followerEnabled, (alarmRule, snoozedAlarms), nowMillis ->
                     BriefGlucoseSnapshotResolver.resolveFromPairs(
                         subjectReadings = pairs,
                         activeSubject = activeSubject,
                         followerEnabled = followerEnabled,
                         alarmRule = alarmRule,
                         nowMillis = nowMillis,
+                        accounts = accounts,
+                        snoozedAlarmsBySubjectId = snoozedAlarms,
                     )
                 }
             }

@@ -56,11 +56,15 @@ import kotlinx.coroutines.flow.firstOrNull
 import com.neon.ascent.core.data.datastore.BriefPreferencesDataStore
 import com.neon.ascent.core.data.datastore.DirectivePreferencesDataStore
 import com.neon.ascent.core.data.datastore.FollowerPreferencesDataStore
+import com.neon.ascent.core.data.glucose.GlucoseAccountCredentialStore
+import com.neon.ascent.core.data.glucose.GlucoseAccountDao
+import com.neon.ascent.core.data.glucose.GlucoseAccountEntity
 import com.neon.ascent.core.data.glucose.GlucoseDao
 import com.neon.ascent.core.data.glucose.GlucoseReadingEntity
 import com.neon.ascent.core.data.glucose.NightscoutSource
 import com.neon.ascent.core.data.glucose.toDomain
 import com.neon.ascent.core.data.glucose.toEntity
+import com.neon.ascent.core.domain.glucose.GlucoseAccount
 import com.neon.ascent.core.domain.glucose.GlucoseDataSource
 import com.neon.ascent.core.domain.glucose.GlucoseSubject
 import com.neon.ascent.core.domain.glucose.GlucoseSubjectType
@@ -124,6 +128,8 @@ class FullDataBackupRepositoryImpl @Inject constructor(
     private val libraryDao: LibraryDao,
     private val neonChargeLabelDao: NeonChargeLabelDao,
     private val glucoseDao: GlucoseDao,
+    private val glucoseAccountDao: GlucoseAccountDao,
+    private val glucoseAccountCredentialStore: GlucoseAccountCredentialStore,
     @ApplicationContext private val context: Context
 ) : FullDataBackupRepository {
 
@@ -1175,16 +1181,50 @@ class FullDataBackupRepositoryImpl @Inject constructor(
             nightscoutFallbackAgeMinutes = nightscoutSettings.clampedStaleThresholdMinutes
         )
 
+        // Multi-account Share followers (v19).
+        // Security policy (Standing Rule #6 — No secrets): Raw Share usernames/passwords/sessions
+        // and Nightscout API secrets/tokens are strictly excluded from backups and P2P transfers
+        // and require re-entry on the destination device after restore.
+        val storedAccounts = glucoseAccountDao.getAll()
+            .map { it.toDomain() }
+            .sortedWith(GlucoseAccount.Comparator)
+        val glucoseAccountsSection = GlucoseAccountsBackupSection(
+            accounts = storedAccounts.map { account ->
+                val sanitizedAccountNsUrl = NightscoutSource.stripUrlSecrets(account.nightscout.baseUrl)
+                GlucoseAccountDto(
+                    id = account.id,
+                    subject = account.subject.name,
+                    displayName = if (account.isSelf) null else account.resolvedDisplayName,
+                    subjectId = account.subjectId,
+                    enabled = account.enabled,
+                    highThreshold = account.thresholds.highThreshold,
+                    lowThreshold = account.thresholds.lowThreshold,
+                    urgentLowThreshold = account.thresholds.urgentLowThreshold,
+                    noDataTimeoutMinutes = account.thresholds.noDataTimeoutMinutes,
+                    alarmsEnabled = account.thresholds.enabled,
+                    nightscoutUrl = sanitizedAccountNsUrl.takeIf { it.isNotBlank() },
+                    nightscoutEnabled = account.nightscout.enabled && sanitizedAccountNsUrl.isNotBlank(),
+                    nightscoutFallbackAgeMinutes = account.nightscout.clampedStaleThresholdMinutes,
+                    createdAtEpochMs = account.createdAt
+                )
+            }
+        )
+
         // Glucose archive subjects & historical readings (v18).
         // Subject-scoped (SELF / OTHER + display name) with per-reading source provenance
         // (SHARE / NIGHTSCOUT). Strictly excludes credentials and API secrets (Standing Rule #6).
         val activeSubject = followerPreferencesDataStore.activeSubject.first()
         val storedSubjectEntities = glucoseDao.getAllSubjects()
-        val createdAtById = storedSubjectEntities.associate { it.id to it.createdAt }
+        val createdAtById = storedSubjectEntities.associate { it.id to it.createdAt }.toMutableMap()
         val subjectsById = LinkedHashMap<String, GlucoseSubject>()
         storedSubjectEntities.forEach { entity ->
             val domain = entity.toDomain()
             subjectsById[domain.id] = domain
+        }
+        storedAccounts.forEach { account ->
+            val subj = account.toGlucoseSubject()
+            subjectsById[subj.id] = subj
+            createdAtById.putIfAbsent(subj.id, account.createdAt)
         }
         subjectsById[activeSubject.id] = activeSubject
         val sortedSubjects = subjectsById.values.sortedWith(GlucoseSubject.Comparator)
@@ -1212,7 +1252,7 @@ class FullDataBackupRepositoryImpl @Inject constructor(
         )
 
         val payload = NeonAscentBackupPayload(
-            version = 18,
+            version = 19,
             exportedAt = now,
             appVersion = "1.0",
             workoutPayload = workoutSection,
@@ -1236,12 +1276,13 @@ class FullDataBackupRepositoryImpl @Inject constructor(
             neonChargeLabelsPayload = chargeLabels.ifEmpty { null },
             neonChargeCalibrationPayload = chargeCalibrationDto,
             glucosePreferencesPayload = glucosePreferencesSection,
-            glucoseArchivePayload = glucoseArchiveSection
+            glucoseArchivePayload = glucoseArchiveSection,
+            glucoseAccountsPayload = glucoseAccountsSection
         )
 
         healthPreferencesDataStore.updateLastSyncTime()
         userPreferencesRepository.setLastBackupTimestamp(System.currentTimeMillis())
-        userPreferencesRepository.setLastBackupVersion(18)
+        userPreferencesRepository.setLastBackupVersion(19)
 
         return gson.toJson(payload)
     }
@@ -1293,7 +1334,8 @@ class FullDataBackupRepositoryImpl @Inject constructor(
                 payload.supplementPayload == null &&
                 payload.biohackingProtocolPayload == null &&
                 payload.glucosePreferencesPayload == null &&
-                payload.glucoseArchivePayload == null
+                payload.glucoseArchivePayload == null &&
+                payload.glucoseAccountsPayload == null
             ) {
                 val failure = RestoreResult(success = false, message = "Invalid JSON payload structure: No backup sections found")
                 onProgress?.invoke(RestoreProgress(stage = RestoreStage.FAIL, message = failure.message, error = failure.message))
@@ -1315,8 +1357,17 @@ class FullDataBackupRepositoryImpl @Inject constructor(
                 checksumHex = checksumHex.take(16)
             ))
 
+            val existingLocalAccountIds = if (mode == RestoreMode.REPLACE) {
+                glucoseAccountDao.getAll().map { it.id }.toSet()
+            } else {
+                emptySet()
+            }
+
             if (mode == RestoreMode.REPLACE) {
-                clearTablesForReplace(preserveGlucoseArchive = payload.glucoseArchivePayload == null)
+                clearTablesForReplace(
+                    preserveGlucoseArchive = payload.glucoseArchivePayload == null,
+                    preserveGlucoseAccounts = payload.glucoseAccountsPayload == null
+                )
             }
 
             var sessionsRestored = 0
@@ -2454,11 +2505,19 @@ class FullDataBackupRepositoryImpl @Inject constructor(
                 }
             }
 
-            // Glucose follower & Nightscout fallback preferences (v16/v17) and subject-separated
-            // glucose archive (v18). Delegated to private helpers to keep restoreBackupJson within
-            // JVM method bytecode limits.
+            // Glucose follower & Nightscout fallback preferences (v16/v17), subject-separated
+            // glucose archive (v18), and multi-account Share list (v19). Delegated to private
+            // helpers to keep restoreBackupJson within JVM method bytecode limits.
             payload.glucosePreferencesPayload?.let { restoreGlucosePreferences(it) }
             payload.glucoseArchivePayload?.let { restoreGlucoseArchive(it, mode) }
+            payload.glucoseAccountsPayload?.let {
+                restoreGlucoseAccounts(
+                    section = it,
+                    mode = mode,
+                    previousLocalAccountIds = existingLocalAccountIds,
+                    updateActiveSubjectToPrimary = payload.glucoseArchivePayload == null
+                )
+            }
 
             runCatching { dietRepository.seedDefaultDiets() }
 
@@ -2668,9 +2727,13 @@ class FullDataBackupRepositoryImpl @Inject constructor(
         }
     }
 
-    private suspend fun clearTablesForReplace(preserveGlucoseArchive: Boolean) {
+    private suspend fun clearTablesForReplace(
+        preserveGlucoseArchive: Boolean,
+        preserveGlucoseAccounts: Boolean
+    ) {
         val preservedLegacySubjects = if (preserveGlucoseArchive) glucoseDao.getAllSubjects() else emptyList()
         val preservedLegacyReadings = if (preserveGlucoseArchive) glucoseDao.getAllReadings() else emptyList()
+        val preservedLegacyAccounts = if (preserveGlucoseAccounts) glucoseAccountDao.getAll() else emptyList()
         snapshotDatabasesBeforeReplace()
         coreDatabase.clearAllTables()
         appDatabase.clearAllTables()
@@ -2681,6 +2744,9 @@ class FullDataBackupRepositoryImpl @Inject constructor(
             if (preservedLegacyReadings.isNotEmpty()) {
                 glucoseDao.insertAll(preservedLegacyReadings)
             }
+        }
+        if (preserveGlucoseAccounts && preservedLegacyAccounts.isNotEmpty()) {
+            glucoseAccountDao.upsertAll(preservedLegacyAccounts)
         }
     }
 
@@ -2833,6 +2899,143 @@ class FullDataBackupRepositoryImpl @Inject constructor(
             ?: sanitizedSubjects.values.firstOrNull()?.first
             ?: GlucoseSubject.self()
         followerPreferencesDataStore.setActiveSubject(restoredActiveSubject)
+    }
+
+    private suspend fun restoreGlucoseAccounts(
+        section: GlucoseAccountsBackupSection,
+        mode: RestoreMode,
+        previousLocalAccountIds: Set<String>,
+        updateActiveSubjectToPrimary: Boolean
+    ) {
+        val nowMs = System.currentTimeMillis()
+        val existingById: LinkedHashMap<String, GlucoseAccount> = LinkedHashMap()
+        if (mode == RestoreMode.MERGE) {
+            glucoseAccountDao.getAll()
+                .map { it.toDomain() }
+                .sortedWith(GlucoseAccount.Comparator)
+                .forEach { existingById[it.id] = it }
+        }
+
+        val usedSubjectIds = existingById.values.map { it.subjectId }.toMutableSet()
+        var selfAccountId: String? = existingById.values.firstOrNull { it.isSelf }?.id
+
+        val mergedById = LinkedHashMap(existingById)
+        for (dto in section.accounts) {
+            val cleanId = dto.id.trim()
+            if (cleanId.isBlank()) continue
+
+            val isExistingUpdate = mergedById.containsKey(cleanId)
+            if (!isExistingUpdate && mergedById.size >= GlucoseAccount.MAX_ACCOUNTS) {
+                break
+            }
+
+            val isSelf = dto.subject.equals(GlucoseSubjectType.SELF.name, ignoreCase = true) ||
+                cleanId == GlucoseSubject.SELF_SUBJECT_ID
+            val subjectType = if (isSelf) GlucoseSubjectType.SELF else GlucoseSubjectType.OTHER
+
+            if (subjectType == GlucoseSubjectType.SELF) {
+                if (selfAccountId != null && selfAccountId != cleanId) {
+                    // Enforce at most one SELF account
+                    continue
+                }
+                selfAccountId = cleanId
+            }
+
+            val cleanOtherName = dto.displayName?.trim().orEmpty()
+            if (subjectType == GlucoseSubjectType.OTHER && cleanOtherName.isBlank()) {
+                // Skip malformed OTHER accounts missing a display name
+                continue
+            }
+
+            val defaults = AlarmRule()
+            val rawRule = AlarmRule(
+                highThreshold = if (dto.highThreshold > 0) dto.highThreshold else defaults.highThreshold,
+                lowThreshold = if (dto.lowThreshold > 0) dto.lowThreshold else defaults.lowThreshold,
+                urgentLowThreshold = if (dto.urgentLowThreshold > 0) dto.urgentLowThreshold else defaults.urgentLowThreshold,
+                noDataTimeoutMinutes = if (dto.noDataTimeoutMinutes > 0) dto.noDataTimeoutMinutes else defaults.noDataTimeoutMinutes,
+                enabled = dto.alarmsEnabled
+            )
+            val normalizedRule = GlucoseAccount.normalizeThresholds(rawRule)
+
+            val sanitizedNsUrl = NightscoutSource.stripUrlSecrets(dto.nightscoutUrl.orEmpty())
+            val normalizedNs = GlucoseAccount.normalizeNightscout(
+                NightscoutFallbackSettings(
+                    enabled = dto.nightscoutEnabled && sanitizedNsUrl.isNotBlank(),
+                    baseUrl = sanitizedNsUrl,
+                    staleThresholdMinutes = dto.nightscoutFallbackAgeMinutes
+                )
+            )
+
+            val resolvedSubjectId = if (subjectType == GlucoseSubjectType.SELF) {
+                GlucoseSubject.SELF_SUBJECT_ID
+            } else {
+                val previousForId = mergedById[cleanId]
+                val preferred = dto.subjectId.trim()
+                    .takeIf { it.isNotBlank() && it != GlucoseSubject.SELF_SUBJECT_ID }
+                    ?: previousForId?.subjectId?.takeIf { it != GlucoseSubject.SELF_SUBJECT_ID }
+                    ?: GlucoseSubject.buildOtherSubjectId(cleanOtherName)
+                if (previousForId != null && previousForId.subjectId == preferred) {
+                    preferred
+                } else {
+                    var candidate = preferred
+                    var suffix = 2
+                    while (candidate == GlucoseSubject.SELF_SUBJECT_ID || candidate in usedSubjectIds) {
+                        candidate = "${preferred}_$suffix"
+                        suffix++
+                    }
+                    candidate
+                }
+            }
+            usedSubjectIds.add(resolvedSubjectId)
+
+            val createdAt = dto.createdAtEpochMs.takeIf { it > 0L }
+                ?: mergedById[cleanId]?.createdAt
+                ?: nowMs
+
+            // Credentials are never exported (Standing Rule #6). Prompt for re-entry unless
+            // encrypted credentials for this exact account ID already exist on this device.
+            val needsShareReentry = !glucoseAccountCredentialStore.hasShareCredentials(cleanId)
+            val needsNsReentry = normalizedNs.isConfigured &&
+                !glucoseAccountCredentialStore.hasNightscoutSecret(cleanId)
+
+            mergedById[cleanId] = GlucoseAccount(
+                id = cleanId,
+                subject = subjectType,
+                displayName = if (subjectType == GlucoseSubjectType.SELF) null else cleanOtherName,
+                subjectId = resolvedSubjectId,
+                enabled = dto.enabled,
+                thresholds = normalizedRule,
+                nightscout = normalizedNs,
+                shareCredentialsReentryPending = needsShareReentry,
+                nightscoutTokenReentryPending = needsNsReentry,
+                createdAt = createdAt
+            )
+        }
+
+        val sortedAccounts = mergedById.values.sortedWith(GlucoseAccount.Comparator)
+        val entities: List<GlucoseAccountEntity> = sortedAccounts.map { it.toEntity() }
+        if (mode == RestoreMode.REPLACE) {
+            glucoseAccountDao.replaceAll(entities)
+            val retainedIds = sortedAccounts.map { it.id }.toSet()
+            (previousLocalAccountIds - retainedIds).forEach { removedId ->
+                glucoseAccountCredentialStore.clearAllForAccount(removedId)
+            }
+        } else if (entities.isNotEmpty()) {
+            glucoseAccountDao.upsertAll(entities)
+        }
+
+        if (sortedAccounts.isNotEmpty()) {
+            glucoseDao.upsertSubjects(
+                sortedAccounts.map { account ->
+                    account.toGlucoseSubject().toEntity(createdAt = account.createdAt)
+                }
+            )
+            if (updateActiveSubjectToPrimary) {
+                GlucoseAccount.selectPrimary(sortedAccounts)?.let { primary ->
+                    followerPreferencesDataStore.setActiveSubject(primary.toGlucoseSubject())
+                }
+            }
+        }
     }
 
     private fun parseLocalDate(dateStr: String?, default: LocalDate? = null): LocalDate? {

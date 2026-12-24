@@ -14,6 +14,7 @@ import com.neon.ascent.core.domain.workout.models.SetType
 import com.neon.ascent.core.domain.workout.rules.RecoveryEngine
 import com.neon.ascent.core.data.datastore.BriefPreferencesDataStore
 import com.neon.ascent.core.data.datastore.FollowerPreferencesDataStore
+import com.neon.ascent.core.domain.glucose.GlucoseAccountRepository
 import com.neon.ascent.core.domain.glucose.GlucoseRepository
 import com.neon.ascent.core.domain.notifications.brief.BriefGlucoseSnapshotResolver
 import com.neon.ascent.core.domain.notifications.brief.DirectiveClauseResolver
@@ -41,6 +42,7 @@ class BriefFactsBuilder @Inject constructor(
     private val briefPrefs: BriefPreferencesDataStore,
     private val ascensionRepository: AscensionRepository,
     private val glucoseRepository: GlucoseRepository,
+    private val glucoseAccountRepository: GlucoseAccountRepository,
     private val followerPrefs: FollowerPreferencesDataStore
 ) {
     suspend fun build(slot: BriefSlot = BriefSlot.AM): BriefFacts {
@@ -297,6 +299,8 @@ class BriefFactsBuilder @Inject constructor(
                 followerEnabled = followerPrefs.glucoseFollowerEnabled.first(),
                 alarmRule = followerPrefs.alarmRule.first(),
                 nowMillis = nowMillis,
+                accountRepository = glucoseAccountRepository,
+                snoozedAlarmsBySubjectId = followerPrefs.observeSnoozedAlarms().first(),
             )
         } catch (_: Exception) {
             null

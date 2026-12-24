@@ -76,11 +76,16 @@ import androidx.core.net.toUri
 import com.neon.ascent.core.common.LocalNeonTheme
 import com.neon.ascent.core.common.NeonThemeData
 import com.neon.ascent.core.domain.alarm.AlarmRule
+import com.neon.ascent.core.domain.glucose.GlucoseAccount
 import com.neon.ascent.core.domain.glucose.GlucoseAlarmPreferences
 import com.neon.ascent.core.domain.glucose.GlucoseAlarmSounds
 import com.neon.ascent.core.domain.glucose.GlucoseSubject
 import com.neon.ascent.core.domain.glucose.GlucoseSubjectType
 import com.neon.ascent.core.domain.glucose.GlucoseSystemHealth
+import com.neon.ascent.core.domain.glucose.NightscoutFallbackSettings
+import com.neon.ascent.feature.glucose.ui.components.DeleteGlucoseAccountDialog
+import com.neon.ascent.feature.glucose.ui.components.GlucoseAccountEditorDialog
+import com.neon.ascent.feature.glucose.ui.components.GlucoseAccountsCard
 import com.neon.ascent.feature.glucose.ui.components.GlucoseZone
 import com.neon.ascent.feature.glucose.ui.components.NightscoutSettingsCard
 import com.neon.ascent.feature.glucose.ui.components.glucoseZoneColor
@@ -117,8 +122,35 @@ internal fun GlucoseSettingsScreen(
     onOpenUrgentLowChannelSettings: () -> Unit,
     onOpenStandardChannelSettings: () -> Unit,
     modifier: Modifier = Modifier,
+    onToggleAccountEnabled: (accountId: String, enabled: Boolean) -> Unit = { _, _ -> },
+    onSaveAccount: (
+        accountId: String?,
+        subject: GlucoseSubjectType,
+        displayName: String?,
+        enabled: Boolean,
+        shareUsername: String?,
+        sharePassword: String?,
+        clearShareCredentials: Boolean,
+        thresholds: AlarmRule,
+        nightscoutSettings: NightscoutFallbackSettings,
+        nightscoutSecret: String?,
+        clearNightscoutSecret: Boolean,
+        onSuccess: () -> Unit,
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _, _ -> },
+    onDeleteAccount: (accountId: String) -> Unit = {},
+    onTestAccountNightscout: (
+        accountId: String?,
+        baseUrl: String,
+        apiSecretInput: String?,
+        clearSecret: Boolean,
+    ) -> Unit = { _, _, _, _ -> },
+    onResetAccountNightscoutTestState: () -> Unit = {},
+    onDismissAccountMutationError: () -> Unit = {},
 ) {
     val theme = LocalNeonTheme.current
+    var showAccountEditor by remember { mutableStateOf(false) }
+    var editingAccountItem by remember { mutableStateOf<GlucoseAccountItemUi?>(null) }
+    var accountPendingDelete by remember { mutableStateOf<GlucoseAccountItemUi?>(null) }
 
     val urgentLowDefaultUri = remember {
         RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
@@ -165,13 +197,37 @@ internal fun GlucoseSettingsScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            MonitoredPersonCard(
-                activeSubject = uiState.activeSubject,
-                knownSubjects = uiState.knownSubjects,
-                onSelectSelf = onSelectSelfSubject,
-                onSaveOther = onSaveOtherSubject,
-                onSelectKnown = onSelectSubject,
+            GlucoseAccountsCard(
+                accounts = uiState.accounts,
+                onAddClick = {
+                    onDismissAccountMutationError()
+                    onResetAccountNightscoutTestState()
+                    editingAccountItem = null
+                    showAccountEditor = true
+                },
+                onEditClick = { item ->
+                    onDismissAccountMutationError()
+                    onResetAccountNightscoutTestState()
+                    editingAccountItem = item
+                    showAccountEditor = true
+                },
+                onDeleteClick = { item ->
+                    accountPendingDelete = item
+                },
+                onToggleEnabled = onToggleAccountEnabled,
             )
+
+            val hasManagedAccounts = uiState.accounts.isNotEmpty()
+
+            if (!hasManagedAccounts) {
+                MonitoredPersonCard(
+                    activeSubject = uiState.activeSubject,
+                    knownSubjects = uiState.knownSubjects,
+                    onSelectSelf = onSelectSelfSubject,
+                    onSaveOther = onSaveOtherSubject,
+                    onSelectKnown = onSelectSubject,
+                )
+            }
 
             AlarmSoundsCard(
                 alarmSounds = uiState.alarmSounds,
@@ -206,30 +262,32 @@ internal fun GlucoseSettingsScreen(
                 onSelectPollingIntervalSeconds = onUpdatePollingIntervalSeconds,
             )
 
-            ThresholdSummaryCard(
-                rule = uiState.rule,
-                onToggleAlarmsEnabled = onToggleAlarmsEnabled,
-                onEditClick = onEditThresholds,
-            )
+            if (!hasManagedAccounts) {
+                ThresholdSummaryCard(
+                    rule = uiState.rule,
+                    onToggleAlarmsEnabled = onToggleAlarmsEnabled,
+                    onEditClick = onEditThresholds,
+                )
 
-            DexcomAccountCard(
-                hasCredentials = uiState.hasCredentials,
-                configuredUsername = uiState.configuredUsername,
-                isAuthenticationFailed = uiState.error is GlucoseError.AuthenticationFailed,
-                onConfigureCredentials = onConfigureCredentials,
-            )
+                DexcomAccountCard(
+                    hasCredentials = uiState.hasCredentials,
+                    configuredUsername = uiState.configuredUsername,
+                    isAuthenticationFailed = uiState.error is GlucoseError.AuthenticationFailed,
+                    onConfigureCredentials = onConfigureCredentials,
+                )
 
-            NightscoutSettingsCard(
-                settings = uiState.nightscoutSettings,
-                hasSavedSecret = uiState.hasNightscoutSecret,
-                connectionState = uiState.nightscoutConnectionState,
-                activeSource = uiState.activeSource,
-                tokenReentryNeeded = uiState.nightscoutTokenReentryNeeded,
-                onToggleEnabled = onToggleNightscoutEnabled,
-                onConfigureClick = onConfigureNightscout,
-                onRetryTest = onRetryNightscoutTest,
-                onDismissTokenReentryHint = onDismissNightscoutTokenReentryHint,
-            )
+                NightscoutSettingsCard(
+                    settings = uiState.nightscoutSettings,
+                    hasSavedSecret = uiState.hasNightscoutSecret,
+                    connectionState = uiState.nightscoutConnectionState,
+                    activeSource = uiState.activeSource,
+                    tokenReentryNeeded = uiState.nightscoutTokenReentryNeeded,
+                    onToggleEnabled = onToggleNightscoutEnabled,
+                    onConfigureClick = onConfigureNightscout,
+                    onRetryTest = onRetryNightscoutTest,
+                    onDismissTokenReentryHint = onDismissNightscoutTokenReentryHint,
+                )
+            }
 
             BackgroundReliabilityCard(
                 systemHealth = uiState.systemHealth,
@@ -241,6 +299,54 @@ internal fun GlucoseSettingsScreen(
 
             Spacer(modifier = Modifier.height(12.dp))
         }
+    }
+
+    if (showAccountEditor) {
+        val hasExistingSelf = uiState.accounts.any { it.account.isSelf }
+        GlucoseAccountEditorDialog(
+            editingItem = editingAccountItem,
+            hasExistingSelfAccount = hasExistingSelf,
+            mutationError = uiState.accountMutationError,
+            nightscoutTestState = uiState.accountNightscoutTestState,
+            onTestNightscout = onTestAccountNightscout,
+            onDismiss = {
+                showAccountEditor = false
+                editingAccountItem = null
+                onDismissAccountMutationError()
+                onResetAccountNightscoutTestState()
+            },
+            onSave = { accountId, subject, displayName, enabled, shareUsername, sharePassword,
+                       clearShareCredentials, thresholds, nightscoutSettings, nightscoutSecret,
+                       clearNightscoutSecret ->
+                onSaveAccount(
+                    accountId,
+                    subject,
+                    displayName,
+                    enabled,
+                    shareUsername,
+                    sharePassword,
+                    clearShareCredentials,
+                    thresholds,
+                    nightscoutSettings,
+                    nightscoutSecret,
+                    clearNightscoutSecret,
+                ) {
+                    showAccountEditor = false
+                    editingAccountItem = null
+                }
+            },
+        )
+    }
+
+    accountPendingDelete?.let { pending ->
+        DeleteGlucoseAccountDialog(
+            account = pending.account,
+            onDismiss = { accountPendingDelete = null },
+            onConfirmDelete = {
+                onDeleteAccount(pending.account.id)
+                accountPendingDelete = null
+            },
+        )
     }
 }
 
@@ -1146,6 +1252,24 @@ private fun extractPickedRingtoneUri(data: Intent?): Uri? {
 @Composable
 private fun GlucoseSettingsStevePreview() {
     val alex = GlucoseSubject.other("Alex")
+    val sampleAccounts = listOf(
+        GlucoseAccountItemUi(
+            account = GlucoseAccount.self(
+                thresholds = AlarmRule(highThreshold = 185, lowThreshold = 70, urgentLowThreshold = 55),
+                nightscout = NightscoutFallbackSettings(enabled = true, baseUrl = "https://self.ns.example.com"),
+            ),
+            hasShareCredentials = true,
+            hasNightscoutSecret = true,
+        ),
+        GlucoseAccountItemUi(
+            account = GlucoseAccount.other(
+                displayName = "Alex",
+                id = "acct_alex",
+                thresholds = AlarmRule(highThreshold = 210, lowThreshold = 75, urgentLowThreshold = 60),
+            ),
+            hasShareCredentials = true,
+        ),
+    )
     CompositionLocalProvider(LocalNeonTheme provides NeonThemeData.steve()) {
         GlucoseSettingsScreen(
             uiState = GlucoseUiState(
@@ -1167,6 +1291,7 @@ private fun GlucoseSettingsStevePreview() {
                 configuredUsername = "parent@example.com",
                 activeSubject = alex,
                 knownSubjects = listOf(GlucoseSubject.self(), alex),
+                accounts = sampleAccounts,
             ),
             onBack = {},
             onSelectSelfSubject = {},
@@ -1196,6 +1321,20 @@ private fun GlucoseSettingsStevePreview() {
 @Preview(name = "Glucose Settings — Pilot Dark", showSystemUi = true)
 @Composable
 private fun GlucoseSettingsPilotPreview() {
+    val sampleAccounts = listOf(
+        GlucoseAccountItemUi(
+            account = GlucoseAccount.self(),
+            hasShareCredentials = true,
+        ),
+        GlucoseAccountItemUi(
+            account = GlucoseAccount.other(
+                displayName = "Maya",
+                id = "acct_maya",
+                enabled = false,
+            ),
+            hasShareCredentials = false,
+        ),
+    )
     CompositionLocalProvider(LocalNeonTheme provides NeonThemeData.pilot()) {
         GlucoseSettingsScreen(
             uiState = GlucoseUiState(
@@ -1207,6 +1346,7 @@ private fun GlucoseSettingsPilotPreview() {
                 systemHealth = GlucoseSystemHealth(),
                 hasCredentials = true,
                 configuredUsername = "runner@neon.ascent",
+                accounts = sampleAccounts,
             ),
             onBack = {},
             onSelectSelfSubject = {},

@@ -75,7 +75,7 @@ data class RestoreResult(
 )
 
 data class NeonAscentBackupPayload(
-    val version: Int = 18,
+    val version: Int = 19,
     val exportedAt: String,
     val appVersion: String = "1.0",
     val workoutPayload: WorkoutBackupSection? = null,
@@ -99,7 +99,8 @@ data class NeonAscentBackupPayload(
     val neonChargeLabelsPayload: List<NeonChargeLabelDto>? = null,
     val neonChargeCalibrationPayload: NeonChargeCalibrationDto? = null,
     val glucosePreferencesPayload: GlucosePreferencesBackupSection? = null,
-    val glucoseArchivePayload: GlucoseArchiveBackupSection? = null
+    val glucoseArchivePayload: GlucoseArchiveBackupSection? = null,
+    val glucoseAccountsPayload: GlucoseAccountsBackupSection? = null
 )
 
 data class NeonChargeLabelDto(
@@ -613,6 +614,39 @@ data class GlucoseReadingDto(
     val trend: String = "Flat",
     val rawDt: String? = null,
     val source: String = "SHARE"
+)
+
+/**
+ * Backup section (v19+) for configured multi-account Dexcom Share followers.
+ *
+ * Security policy (Standing Rule #6 — No secrets):
+ * - Raw Dexcom Share credentials (username, password, cached accountId, sessionId) and
+ *   per-account Nightscout API secrets / access tokens (including any `?token=` query parameter
+ *   or URL userinfo) are strictly excluded from both file backups and P2P QR migrations.
+ * - Credentials require re-entry on the destination device after restore
+ *   (`shareCredentialsReentryPending = true`; and `nightscoutTokenReentryPending = true` when
+ *   a Nightscout URL is configured).
+ * - File restore and P2P QR migration both execute through the single `restoreBackupJson` path.
+ */
+data class GlucoseAccountsBackupSection(
+    val accounts: List<GlucoseAccountDto> = emptyList()
+)
+
+data class GlucoseAccountDto(
+    val id: String,
+    val subject: String, // "SELF" or "OTHER"
+    val displayName: String? = null,
+    val subjectId: String = "self",
+    val enabled: Boolean = true,
+    val highThreshold: Int = 180,
+    val lowThreshold: Int = 70,
+    val urgentLowThreshold: Int = 55,
+    val noDataTimeoutMinutes: Int = 20,
+    val alarmsEnabled: Boolean = true,
+    val nightscoutUrl: String? = null,
+    val nightscoutEnabled: Boolean = false,
+    val nightscoutFallbackAgeMinutes: Int = 15,
+    val createdAtEpochMs: Long = 0L
 )
 
 data class RitesBackupSection(

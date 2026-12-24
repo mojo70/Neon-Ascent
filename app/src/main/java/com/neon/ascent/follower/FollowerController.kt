@@ -48,10 +48,19 @@ class FollowerController @Inject constructor(
         stopFollower()
     }
 
-    override suspend fun snoozeAlarm(minutes: Int, reason: AlarmReason?) {
+    override suspend fun snoozeAlarm(
+        minutes: Int,
+        reason: AlarmReason?,
+        accountId: String?,
+    ) {
         val clampedMinutes = minutes.coerceAtLeast(1)
         if (!followerPreferencesDataStore.glucoseFollowerEnabled.first()) return
-        FollowerService.snooze(context = context, minutes = clampedMinutes, reason = reason)
+        FollowerService.snooze(
+            context = context,
+            minutes = clampedMinutes,
+            reason = reason,
+            accountId = accountId,
+        )
     }
 
     override suspend fun triggerTestAlarm(reason: AlarmReason) {

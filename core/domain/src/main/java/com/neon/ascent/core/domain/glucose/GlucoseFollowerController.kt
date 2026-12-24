@@ -34,8 +34,14 @@ interface GlucoseFollowerController {
 
     /**
      * Snoozes the currently active alarm in the background service for [minutes] minutes.
+     *
+     * When [accountId] is supplied in multi-account mode, only that account's alarm is snoozed.
      */
-    suspend fun snoozeAlarm(minutes: Int, reason: AlarmReason? = null)
+    suspend fun snoozeAlarm(
+        minutes: Int,
+        reason: AlarmReason? = null,
+        accountId: String? = null,
+    )
 
     /**
      * Forces a high-priority test alarm notification through the background service

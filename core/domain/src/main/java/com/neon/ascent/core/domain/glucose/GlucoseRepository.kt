@@ -7,6 +7,21 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 
 /**
+ * Per-account runtime poll provenance and Nightscout fallback status.
+ *
+ * Kept strictly isolated by [accountId] / [subjectId] so failures or Nightscout fallbacks on one
+ * account never bleed into another subject's status.
+ */
+data class AccountPollState(
+    val accountId: String,
+    val subjectId: String,
+    val lastSuccessfulPollMillis: Long? = null,
+    val activeSource: GlucoseDataSource? = null,
+    val fallbackStatus: NightscoutFallbackStatus = NightscoutFallbackStatus.Idle,
+    val lastRefreshResult: GlucoseRefreshResult? = null,
+)
+
+/**
  * Single source of truth for glucose readings (primary Dexcom Share with optional Nightscout fallback).
  *
  * Readings are strictly isolated per [GlucoseSubject] and are never mixed, averaged, or charted
@@ -33,8 +48,17 @@ interface GlucoseRepository {
     val fallbackStatus: StateFlow<NightscoutFallbackStatus>
         get() = DEFAULT_FALLBACK_STATUS
 
+    /**
+     * Per-account runtime poll state keyed by [GlucoseAccount.id].
+     */
+    val accountPollStates: StateFlow<Map<String, AccountPollState>>
+        get() = DEFAULT_ACCOUNT_POLL_STATES
+
     /** Clears any recorded background Nightscout fallback status (e.g., when editing or clearing config). */
     fun clearFallbackStatus() {}
+
+    /** Clears any recorded background Nightscout fallback status for a specific [accountId]. */
+    fun clearFallbackStatusForAccount(accountId: String) {}
 
     /**
      * Observes all known [GlucoseSubject] entries (sorted with [GlucoseSubjectType.SELF] first,
@@ -97,6 +121,21 @@ interface GlucoseRepository {
      */
     suspend fun refresh(): GlucoseRefreshResult
 
+    /**
+     * Independently polls a single [GlucoseAccount] using its own Dexcom Share credentials and
+     * optional per-account Nightscout fallback configuration, persisting readings strictly under
+     * `account.subjectId`.
+     */
+    suspend fun refreshAccount(account: GlucoseAccount): GlucoseRefreshResult = refresh()
+
+    /**
+     * Polls every enabled [GlucoseAccount] independently so failure, timeout, or staleness on
+     * one account never blocks or degrades any other account.
+     *
+     * Returns a map of `accountId -> GlucoseRefreshResult` for all enabled accounts polled.
+     */
+    suspend fun refreshAllEnabledAccounts(): Map<String, GlucoseRefreshResult> = emptyMap()
+
     /** Returns persisted readings for the active subject from the last [hours] hours, newest first. */
     suspend fun getHistory(hours: Int): List<GlucoseReading>
 
@@ -104,5 +143,7 @@ interface GlucoseRepository {
         private val DEFAULT_ACTIVE_SOURCE: StateFlow<GlucoseDataSource?> = MutableStateFlow(null)
         private val DEFAULT_FALLBACK_STATUS: StateFlow<NightscoutFallbackStatus> =
             MutableStateFlow(NightscoutFallbackStatus.Idle)
+        private val DEFAULT_ACCOUNT_POLL_STATES: StateFlow<Map<String, AccountPollState>> =
+            MutableStateFlow(emptyMap())
     }
 }

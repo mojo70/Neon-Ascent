@@ -3,6 +3,8 @@ package com.neon.ascent.core.data
 import androidx.room.Database
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
+import com.neon.ascent.core.data.glucose.GlucoseAccountDao
+import com.neon.ascent.core.data.glucose.GlucoseAccountEntity
 import com.neon.ascent.core.data.glucose.GlucoseDao
 import com.neon.ascent.core.data.glucose.GlucoseReadingEntity
 import com.neon.ascent.core.data.glucose.GlucoseSubjectEntity
@@ -117,9 +119,10 @@ import com.neon.ascent.core.data.local.migration.MIGRATION_72_73
         com.neon.ascent.core.data.local.entity.UserRoutineCustomizationEntity::class,
         HeavyExerciseMappingEntity::class,
         GlucoseReadingEntity::class,
-        GlucoseSubjectEntity::class
+        GlucoseSubjectEntity::class,
+        GlucoseAccountEntity::class
     ],
-    version = 80,
+    version = 81,
     exportSchema = true
 )
 @TypeConverters(
@@ -162,4 +165,5 @@ abstract class NeonAscentDatabase : RoomDatabase() {
     abstract fun sanctuaryDao(): SanctuaryDao
     abstract fun neonChargeLabelDao(): NeonChargeLabelDao
     abstract fun glucoseDao(): GlucoseDao
+    abstract fun glucoseAccountDao(): GlucoseAccountDao
 }
